@@ -7,13 +7,13 @@ those who use Sheer: what they will notice, in plain words.
 
 ### New
 
-- With another screen beyond the edge where the bar hides, the pointer stops there for a moment, so that the bar comes out. Keep pushing and
-  you get across. It is on from the start, and *Settings → Place and apps → Hiding* turns it off or makes it hold longer. The status bar has it too
-  when it hides.
+- If another screen begins at the edge where the bar hides, the pointer stops there for a moment, and the bar comes out.
+- Keep pushing to get across. Settings → Place and apps → Hiding turns this off or makes it hold longer.
+- The status bar has the same when it hides.
 
-### Better
+### Fixed
 
-- The right side of the status bar stands still when another window comes to the front.
+- The right side of the status bar no longer jumps when another window comes to the front.
 
 ## 1.0.0
 
