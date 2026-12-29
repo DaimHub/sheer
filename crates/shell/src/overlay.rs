@@ -492,6 +492,16 @@ impl Overlay {
             0.0
         }
     }
+    /// From where to where the bar goes along its edge, with a little room beside it, in pixels of the desktop.
+    pub fn reach(&self) -> [i32; 2] {
+        const BESIDE: f32 = 48.0;
+        let all = || self.bar.iter().map(|(_, s)| s.rect);
+        let (l, r) = (all().map(|r| r.x).fold(f32::MAX, f32::min), all().map(|r| r.right()).fold(f32::MIN, f32::max));
+        if l > r {
+            return [self.m.x, self.m.x + self.m.w];
+        }
+        [l - BESIDE, r + BESIDE].map(|x| self.m.x + (x * self.scale) as i32)
+    }
     /// The part of the screen the status bar takes when it is there: `left, top, right, bottom`.
     pub fn top_area(&self, st: &State) -> (i32, i32, i32, i32) {
         let m = &self.m;

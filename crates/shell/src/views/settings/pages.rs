@@ -237,6 +237,12 @@ fn bar(l: &mut List) {
         Hide::Never if st.other.is_none() => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
         _ => {}
     }
+    if st.hide() != Hide::Never || cfg.bar.status_bar && cfg.status.hide != Hide::Never {
+        l.toggle(tr("Hold the pointer at the edge"), tr("If another screen begins there, so that the bar comes out. Keep pushing to get across"), cfg.bar.hold, |c| c.bar.hold ^= true);
+        if cfg.bar.hold {
+            l.pick(tr("How long it is held"), "", picks!(cfg.bar.hold_for, bar.hold_for; tr("Briefly") => Hold::Briefly, tr("Longer") => Hold::Longer));
+        }
+    }
     l.toggle(tr("Step aside for games"), tr("Hidden in full-screen games. Win and Alt+Tab stay as you set them"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     match cfg.bar.hide {
         Hide::Never if st.other.is_some() => l.note(tr("Beside another program that has the taskbar, the bar leaves while a window reaches it. Touch the middle of the edge to bring it back.")),

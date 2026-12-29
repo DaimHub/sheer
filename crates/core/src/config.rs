@@ -33,6 +33,10 @@ choice!(
     Hide { Never, Covered, Always }
 );
 choice!(
+    /// How long the pointer is held at an edge with another screen beyond it.
+    Hold { Briefly, Longer }
+);
+choice!(
     /// Which limit of an account stands for all of them.
     Number { Fullest, Session, Week }
 );
@@ -323,6 +327,10 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// Where another screen goes on beyond the edge that a bar hides at, the pointer stops there for a moment, so that it can
+    /// call the bar. For the status bar as well.
+    pub hold: bool,
+    pub hold_for: Hold,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -662,6 +670,8 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            hold: true,
+            hold_for: Hold::Briefly,
             reserve_space: true,
             icon_size: 26.0,
             start_sign: StartSign::Mark,

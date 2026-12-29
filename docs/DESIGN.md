@@ -250,6 +250,11 @@ reaches it), whether the pointer called it back, whether something of it is open
 - With nothing to show, the window is hidden too, so the system can hand the screen to a video or a game directly.
 - The input window keeps a thread of two pixels along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
   from there. It leaves once the pointer is 80 units away.
+- Where another screen lies beyond that edge, the pointer would be over there before it has touched the thread. So it is held there
+  (`core/rim.rs`): the step that leaves the screen ends at the edge, for 250 or 500 ms from the first one on. Whoever still pushes then gets
+  across after 40 units, and a pause of 120 ms begins anew. Only the part of the edge with the bar holds, at the status bar all of it.
+  Never while a button is down or a program has locked the pointer. A hook for the mouse is what it takes (`platform/rim.rs`), and
+  it is only there while there is such an edge and the bar may hide.
 - What is full screen has the edge to itself, without the thread. A video has buttons down there, and in many games the pointer wanders about
   unseen while the mouse turns the view.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,

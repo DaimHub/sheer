@@ -7,7 +7,7 @@ use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::claude::Job;
 use smooth_core::color::{rgb, Color};
-use smooth_core::config::{Agents, AltTab, Config, Count, Detail, Glass, Island, Isles, Look, MailBox, Theme};
+use smooth_core::config::{Agents, AltTab, Config, Count, Detail, Glass, Hide, Island, Isles, Look, MailBox, Theme};
 use smooth_core::date::Date;
 use smooth_core::desk::{Desk, Kept, Open, Resume, Screen, Seat, Space};
 use smooth_core::discord::{No, Person, Room, Side, Voice};
@@ -914,6 +914,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }),
                 );
                 What::Settings(Page::General)
+            }
+            Some(("settings", "hidden")) => {
+                st.cfg.bar.hide = Hide::Always;
+                What::Settings(Page::Bar)
             }
             Some(("settings", p)) => {
                 st.tiles.screens = vec![("upper".into(), [2560, 1440]), ("lower".into(), [2560, 720])];

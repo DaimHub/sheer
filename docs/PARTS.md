@@ -232,7 +232,7 @@ its pages in one place, so it can only be turned up or down as a whole.
 `glass=clear`, `tint=0.5`, `panels=0.5`, `glass_colour=#2c1d4a` and `accent=#ffb04a` are what they are in the settings,
 and `wall=picture.png` is what lies behind. Without a name it is the whole bar; `bar-calm`,
 `bar-status` and `bar-both` are the bar with the status bar, or that alone, and `toast` is a message away from it. `start-all`
-and `start-choose` are the other sides of `start`, and `settings-found` is the search in the settings. For the last session there is `desk`; `desk-new`, `desk-space`, `desk-delete`, `desk-run`,
+and `start-choose` are the other sides of `start`, `settings-found` is the search in the settings, and `settings-hidden` has a bar that hides. For the last session there is `desk`; `desk-new`, `desk-space`, `desk-delete`, `desk-run`,
 `desk-none`, `home-desk`, `pill-desk` and `pill-offer` are the other states, and for shared screens `tiles`, `tiles-on`,
 `tiles-wide`, `tiles-none` and `pill-tiles`. For what is to be done there are `home-todo`, `todo-write`, `todo-day`,
 `todo-find`, `menu-todo`, `menu-repeat`, `pill-due`, `pill-dues` and `pill-todo`. For notes: `memos`, `memos-new`,

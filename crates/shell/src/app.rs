@@ -12,12 +12,13 @@ use crate::views::{settings, topic};
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Early, Gfx};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Pointers, Seat, Theme};
+use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Hold, Island, MotionSpeed, MotionStyle, Pointers, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::notice::Stay;
 use smooth_core::pointer;
 use smooth_core::release::{Memory, News, Version, SOURCE};
+use smooth_core::rim::Rim;
 use smooth_core::signs::Sign;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -25,7 +26,7 @@ use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, keys, media, net, notify, power, rim, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1031,6 +1032,7 @@ impl App {
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
                 keys::renew();
+                rim::renew();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Mail] {
@@ -1049,6 +1051,8 @@ impl App {
                 self.dirty |= topic::CLOCK;
                 if on {
                     keys::renew();
+                    rim::renew();
+                    rim::renew();
                     self.after(Tick::Display, 1500);
                 }
             }
@@ -1969,6 +1973,32 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        self.hold_pointer();
+    }
+    /// Where another screen lies beyond the edge of a bar that is away, the pointer stops at that edge for a moment. While the
+    /// pointer holds the bar there it stays that way, so that it does not slip off.
+    fn hold_pointer(&self) {
+        if self.run.hands_off || self.game || !self.st.cfg.bar.hold {
+            return rim::hold(vec![]);
+        }
+        let mut edges = vec![];
+        for s in self.screens.iter().filter(|s| !self.covered.contains(&s.m.id)) {
+            let id = s.m.id;
+            if self.st.hide() != Hide::Never && (s.side != Side::Here || self.revealed == Some(id)) {
+                edges.push((s, self.st.edge() == Edge::Top, s.reach()));
+            }
+            if self.st.top_on(id) && self.st.cfg.status.hide != Hide::Never && (!s.crowned() || self.called_top == Some(id)) {
+                edges.push((s, true, [s.m.x, s.m.x + s.m.w]));
+            }
+        }
+        if edges.is_empty() {
+            return rim::hold(vec![]);
+        }
+        let area = |m: &util::Monitor| [m.x, m.y, m.w, m.h];
+        let all: Vec<_> = util::monitors().iter().map(area).collect();
+        // Beside another program the bar takes its time to come.
+        let ms = if self.st.cfg.bar.hold_for == Hold::Briefly { 250 } else { 500 } + if self.st.other.is_some() { 220 } else { 0 };
+        rim::hold(edges.into_iter().flat_map(|(s, top, along)| Rim::along(area(&s.m), top, along, &all, ms, (40.0 * s.scale) as i32)).collect());
     }
     /// Show the status bar on that screen, or hide it. `full`: something there is full screen.
     fn crown(&mut self, n: usize, full: bool) {
@@ -2182,7 +2212,7 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || rim::confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -2801,6 +2831,9 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
+        if (was.bar.hold, was.bar.hold_for) != (now.bar.hold, now.bar.hold_for) {
+            self.hold_pointer();
+        }
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
@@ -2948,6 +2981,7 @@ impl App {
         self.save();
         audio::stop_listening();
         keys::stop();
+        rim::hold(vec![]);
         tray::stop();
         self.to.downloads = None;
         self.to.mail.clear();

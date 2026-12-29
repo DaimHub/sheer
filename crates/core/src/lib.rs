@@ -34,6 +34,7 @@ pub mod quickadd;
 pub mod reading;
 pub mod release;
 pub mod removal;
+pub mod rim;
 pub mod search;
 pub mod shelf;
 pub mod signs;
