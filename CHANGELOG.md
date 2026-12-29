@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Sheer: what they will notice, in plain words.
 
+## 1.1.1
+
+### Fixed
+
+- Sheer finds new versions again. 1.0.0 and 1.1.0 never found one, so whoever has one of those gets this one by hand, once.
+
 ## 1.1.0
 
 ### New

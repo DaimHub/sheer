@@ -221,7 +221,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "smooth-compose"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -242,11 +242,11 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "smooth-phone"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "ring",
  "rustls",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-platform"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "schannel",
  "smooth-core",
@@ -269,14 +269,14 @@ dependencies = [
 
 [[package]]
 name = "smooth-shapes"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smooth-shell"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
  "smooth-compose",
