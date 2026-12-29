@@ -5,7 +5,7 @@ use std::fmt;
 
 /// The repository on GitHub that has the source and the releases of this program. The releases of the original would put the
 /// original in its place, so that one may never be named here.
-pub const SOURCE: &str = "daimhub/sheer";
+pub const SOURCE: &str = "DaimHub/sheer";
 /// What this is a modified copy of.
 pub const ORIGINAL: &str = "fursonek/smooth";
 /// The file of a release that is the program.
@@ -54,7 +54,8 @@ pub struct Release {
 }
 
 /// The answer of `/repos/…/releases/latest` for the repository that was asked. A release that lacks anything needed to check the
-/// file is none, and neither is one that names another place.
+/// file is none, and neither is one that names another place. GitHub writes the name of an account as its owner does, whatever was
+/// asked for, and takes no notice of capitals itself.
 pub fn read(json: &str, repo: &str) -> Option<Release> {
     let v: Value = serde_json::from_str(json).ok()?;
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -72,9 +73,10 @@ pub fn read(json: &str, repo: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{repo}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{repo}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{repo}/releases/"));
+    let under = |url: &str, place: String| url.get(..place.len()).is_some_and(|s| s.eq_ignore_ascii_case(&place));
+    let ours = under(&r.url, format!("https://github.com/{repo}/releases/download/"))
+        && under(&r.api, format!("https://api.github.com/repos/{repo}/releases/assets/"))
+        && under(&r.page, format!("https://github.com/{repo}/releases/"));
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -192,6 +194,17 @@ mod tests {
         assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
+    }
+    /// The owner may write the account and the repository with other capitals than this program does, in any of the places.
+    #[test]
+    fn capitals_make_no_other_repository() {
+        for (asked, told) in [("ada/sheer", "Ada/sheer"), ("Ada/sheer", "ada/sheer"), ("ada/sheer", "ADA/Sheer"), (SOURCE, "daimhub/sheer"), ("daimhub/sheer", SOURCE)] {
+            let r = read(&published(told, FILE).to_string(), asked).unwrap_or_else(|| panic!("{asked} {told}"));
+            assert!(r.url.contains(told), "fetched from where GitHub says");
+        }
+        assert_eq!(read(&published("Adam/sheer", FILE).to_string(), "ada/sheer"), None);
+        assert!(!SOURCE.eq_ignore_ascii_case(ORIGINAL));
+        assert_eq!(read(&published("Fursonek/Smooth", FILE).to_string(), SOURCE), None);
     }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]
