@@ -1,5 +1,5 @@
 //! The bubble Windows shows when the volume changes. Keys never get as far as Windows, but a gesture on the touchpad
-//! or a button on a headset does, and then both the bubble and the pill would have something to say.
+//! or a button on a headset does, and then both the bubble and the bar would have something to say.
 use std::time::{Duration, Instant};
 
 /// Windows uses the same window for the brightness and more. It is about the volume when that changed at the same time.
@@ -12,11 +12,11 @@ const GOES_ON: Duration = Duration::from_millis(1500);
 pub struct Bubble {
     volume: Option<Instant>,
     window: Option<Instant>,
-    /// When the pill last took over.
+    /// When the bar last took over.
     taken: Option<Instant>,
 }
 impl Bubble {
-    /// The volume has changed. `true` when the pill should say so, and not Windows.
+    /// The volume has changed. `true` when the bar should say so, and not Windows.
     pub fn volume(&mut self, now: Instant) -> bool {
         self.volume = Some(now);
         self.take(now)

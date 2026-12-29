@@ -1,11 +1,11 @@
-//! A piece of glass: backdrop, tint, rim, shadow and content that all follow one shape.
+//! A piece of glass: backdrop, tint, rim and content that all follow one shape.
 //!
 //! The shape is five numbers in one property set. Springs run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::{Color, Palette, GLOW};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -32,6 +32,8 @@ pub fn span(d: Duration) -> TimeSpan {
 pub enum Backdrop {
     /// What is behind the window, blurred live by the compositor.
     Live,
+    /// What is behind the window, as it is.
+    Clear,
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
@@ -39,43 +41,14 @@ pub enum Backdrop {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
-    pub shadow: CompositionNineGridBrush,
-    pub shadow_reach: f32,
+    /// How far what lies under other glass is blurred.
+    frost: f32,
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
-        let inset = reach + corner;
-        let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
-        let layer = gfx.layer()?;
-        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
-        layer.stretch()?;
-        let nine = gfx.compositor.CreateNineGridBrush()?;
-        nine.SetInsets(inset)?;
-        nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+    pub fn new(backdrop: Backdrop, scale: f32) -> GlassStyle {
+        GlassStyle { backdrop, frost: (20.0 * scale).round() }
     }
-}
-
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
-    let half = n as f32 / 2.0;
-    let edge = half - reach;
-    let mut out = Vec::with_capacity((n * n * 4) as usize);
-    for y in 0..n {
-        for x in 0..n {
-            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
-            let (qx, qy) = (px - edge + corner, py - edge + corner);
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
-            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
-            out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
-        }
-    }
-    out
 }
 
 /// Where a piece of glass is, in physical pixels of its overlay. `ax`/`ay` say which point of it
@@ -91,8 +64,9 @@ pub struct Glass {
     pub root: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
-    tint: SpriteVisual,
-    shadow: SpriteVisual,
+    /// Its colour, twice, so that one can go over into another, and which of them is to be seen.
+    tints: [SpriteVisual; 2],
+    front: Cell<usize>,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
@@ -106,6 +80,8 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    solid: Cell<bool>,
+    dyed: Cell<Option<Palette>>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -134,12 +110,12 @@ impl Glass {
         geo.StartAnimation(h!("CornerRadius"), &radius)?;
 
         let root = c.CreateContainerVisual()?;
-        let shadow = c.CreateSpriteVisual()?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
-        let (backdrop, tint) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
-        for v in [&backdrop, &tint] {
+        let (backdrop, tints) = (c.CreateSpriteVisual()?, [c.CreateSpriteVisual()?, c.CreateSpriteVisual()?]);
+        tints[1].SetOpacity(0.0)?;
+        for v in [&backdrop, &tints[0], &tints[1]] {
             v.StartAnimation(h!("Offset"), &pos3)?;
             v.StartAnimation(h!("Size"), &size)?;
             body.Children()?.InsertAtTop(v)?;
@@ -159,7 +135,6 @@ impl Glass {
         rim.Shapes()?.Append(&shape)?;
 
         let kids = root.Children()?;
-        kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&rim)?;
         kids.InsertAtTop(&above)?;
@@ -169,8 +144,8 @@ impl Glass {
             root,
             props,
             backdrop,
-            tint,
-            shadow,
+            tints,
+            front: Cell::new(0),
             rim,
             content,
             above,
@@ -181,6 +156,8 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            solid: Cell::new(false),
+            dyed: Cell::new(None),
         })
     }
 
@@ -208,26 +185,33 @@ impl Glass {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+                    let lively = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+                    let haze = p.haze();
+                    // Glass that is less refined is better than none.
+                    let plainer = || lively.cast::<IGraphicsEffectSource>().map(|l| Effect::exposure(l, haze.to.max(0.01).log2()));
+                    let brush = c.CreateEffectFactory(&Effect::haze(lively.cast::<IGraphicsEffectSource>()?, haze)).and_then(|f| f.CreateBrush());
+                    let brush = brush.or_else(|_| c.CreateEffectFactory(&plainer()?)?.CreateBrush()).or_else(|_| c.CreateEffectFactory(&lively)?.CreateBrush())?;
                     brush.SetSourceParameter(h!("behind"), &behind)?;
                     self.backdrop.SetBrush(&brush)?;
                 } else {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
             }
+            Backdrop::Clear => self.backdrop.SetBrush(None::<&CompositionBrush>)?,
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            // It gets its colour below.
+            Backdrop::Solid => {}
         }
+        self.solid.set(matches!(s.backdrop, Backdrop::Solid));
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
-            if live {
+            let through = matches!(s.backdrop, Backdrop::Live | Backdrop::Clear);
+            if through {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.frost))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
-            f.SetIsVisible(live)?;
+            f.SetIsVisible(through)?;
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
@@ -240,12 +224,31 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
+        self.dyed.set(None);
+        self.dye(p, Duration::ZERO, Duration::ZERO)
+    }
+    /// The colours of the glass itself, which may differ from panel to panel. It takes on others within `time`, `after` a while.
+    pub fn dye(&self, p: &Palette, time: Duration, after: Duration) -> Result<()> {
+        if self.dyed.get().is_some_and(|was| (was.tint, was.solid, was.rim) == (p.tint, p.solid, p.rim)) {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        if self.solid.get() {
+            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+        }
         let tint = c.CreateLinearGradientBrush()?;
-        tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
-        self.tint.SetBrush(&tint)?;
+        tint.SetStartPoint(Vector2 { X: GLOW.from.0, Y: GLOW.from.1 })?;
+        tint.SetEndPoint(Vector2 { X: GLOW.to.0, Y: GLOW.to.1 })?;
+        for (at, col) in GLOW.stops.into_iter().zip(p.tint) {
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+        }
+        let was = self.front.get();
+        let now = if time.is_zero() { was } else { 1 - was };
+        self.tints[now].SetBrush(&tint)?;
+        if now != self.front.replace(now) {
+            fade(&self.tints[now], None, 1.0, time, after)?;
+            fade(&self.tints[was], None, 0.0, time, after)?;
+        }
 
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
@@ -253,26 +256,19 @@ impl Glass {
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
-
-        self.shadow.SetBrush(&s.shadow)?;
-        let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
-    }
-
-    pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
-        let s = Vector2 { X: w, Y: h };
-        self.rim.SetSize(s)?;
-        self.content.Parent()?.cast::<Visual>()?.SetSize(s)
+        self.dyed.set(Some(*p));
+        Ok(())
     }
 
     /// Tie content of size `w`×`h` to the resting point: while the glass grows from its bottom
-    /// edge the content stays on that edge and is only uncovered.
-    pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {
+    /// edge the content stays on that edge and is only uncovered. Sideways it hangs on the point `side` of the glass as it is at
+    /// any moment: 0 is its left edge, 1 the right one. `top`: while the glass is still higher than the content, that hangs from
+    /// its upper edge and comes down with it.
+    pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32, side: f32, top: bool) -> Result<()> {
         v.SetSize(Vector2 { X: w, Y: h })?;
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay, 0)")))?;
-        x.SetReferenceParameter(h!("g"), &self.props)?;
-        v.StartAnimation(h!("Offset"), &x)
+        let high = if top { format!("Max({h}, g.h)") } else { h.to_string() };
+        let x = format!("Vector3(g.px + g.w * ({side} - g.ax) - {}, g.py - {high} * g.ay, 0)", w * side);
+        v.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(x))?)
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {
@@ -303,6 +299,18 @@ impl Glass {
                 continue;
             }
             drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+        }
+        Ok(())
+    }
+    /// Put what has arrived where it belongs once more. A spring that runs while the screen is off can get
+    /// stuck on its way, and nothing tells.
+    pub fn settle(&self) -> Result<()> {
+        let now = Instant::now();
+        for (a, name) in self.values.borrow_mut().iter_mut().zip(NAMES) {
+            if a.settled(now) {
+                let to = a.target();
+                drive(&self.gfx.compositor, &self.props, name, a, to, None, now)?;
+            }
         }
         Ok(())
     }
@@ -366,24 +374,54 @@ impl Glass {
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
-    /// Fade and scale in from the point nearest its owner.
-    pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
+    /// Fade in and come up from `small` of its size, around a point.
+    pub fn pop_in(&self, at: (f32, f32), small: f32, on: Option<Spring>, time: Duration) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
-        self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
+        self.root.SetCenterPoint(Vector3 { X: at.0, Y: at.1, Z: 0.0 })?;
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        scale(&self.root, Some(small), 1.0, on, Duration::ZERO)
     }
-    pub fn pop_out(&self, time: Duration) -> Result<()> {
+    pub fn pop_out(&self, small: f32, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();
         }
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        zoom(&self.root, None, small, time)
+    }
+    /// Open up out of another place, from its size and its corners.
+    pub fn unfold(&self, from: Shape, on: Option<Spring>, time: Duration) -> Result<()> {
+        self.show()?;
+        if on.is_none() {
+            return Ok(());
+        }
+        let to = self.target();
+        self.move_to(from, None)?;
+        self.move_to(to, on)?;
+        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)
+    }
+    /// Close up again and go back in there, all within `time`.
+    pub fn fold(&self, to: Shape, on: Option<Spring>, time: Duration) -> Result<()> {
+        if on.is_none() || time.is_zero() || !self.visible() {
+            return self.hide();
+        }
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + time));
+        self.move_to(to, on)?;
+        fade(&self.root, Some(1.0), 0.0, time.mul_f32(0.55), time.mul_f32(0.45))
+    }
+    /// It was on its way out and is wanted again: from where it has got to, as fast as it is going.
+    pub fn come_back(&self, to: Shape, on: Option<Spring>, time: Duration) -> Result<()> {
+        self.visible.set(true);
+        self.fade_until.set(None);
+        self.root.SetIsVisible(true)?;
+        fade(&self.root, None, 1.0, time, Duration::ZERO)?;
+        scale(&self.root, None, 1.0, on, Duration::ZERO)?;
+        self.move_to(to, on)
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {

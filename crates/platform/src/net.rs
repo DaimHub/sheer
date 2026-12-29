@@ -1,5 +1,6 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
+use std::net::Ipv4Addr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +10,10 @@ use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -424,6 +428,42 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
     });
     tx
 }
+/// The addresses of this computer in the networks around it.
+pub fn addresses() -> Vec<Ipv4Addr> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut room = 16 << 10;
+    // It says how much room it takes, and there may be another one by the time it is asked again.
+    for _ in 0..4 {
+        let mut b = vec![0u64; (room as usize).div_ceil(8)];
+        let first = b.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        match WIN32_ERROR(unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(first), &mut room) }) {
+            ERROR_SUCCESS => return unsafe { listed(first) },
+            ERROR_BUFFER_OVERFLOW => {}
+            _ => break,
+        }
+    }
+    vec![]
+}
+unsafe fn listed(mut a: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Ipv4Addr> {
+    let mut v = vec![];
+    unsafe {
+        while let Some(x) = a.as_ref() {
+            let mut u = if x.OperStatus == IfOperStatusUp { x.FirstUnicastAddress.cast_const() } else { std::ptr::null() };
+            while let Some(y) = u.as_ref() {
+                if let Some(s) = y.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref().filter(|s| s.sin_family == AF_INET) {
+                    let ip = Ipv4Addr::from(s.sin_addr.S_un.S_addr.to_ne_bytes());
+                    if !ip.is_loopback() && !v.contains(&ip) {
+                        v.push(ip);
+                    }
+                }
+                u = y.Next;
+            }
+            a = x.Next;
+        }
+    }
+    v
+}
+
 fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
     let tx = tx.clone();
     std::thread::spawn(move || {
@@ -436,6 +476,17 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn addresses_that_lead_somewhere() {
+        let v = addresses();
+        assert!(!v.iter().any(|a| a.is_loopback() || a.is_unspecified()), "{v:?}");
+        assert!(v.iter().enumerate().all(|(i, a)| !v[..i].contains(a)), "{v:?}");
+        // One of them is where packets to the outside begin.
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if let (Ok(()), Ok(std::net::SocketAddr::V4(a))) = (s.connect("198.51.100.1:9"), s.local_addr()) {
+            assert!(v.contains(a.ip()), "{a} in {v:?}");
+        }
+    }
     #[test]
     fn read_again_only_when_our_adapter_finishes_scanning() {
         let (tx, rx) = channel();

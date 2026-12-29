@@ -110,12 +110,18 @@ pub fn span(secs: i64) -> String {
     }
     let m = (secs.max(0) + 30) / 60;
     if m >= 1440 {
-        format!("{}d {}h", m / 1440, m / 60 % 24)
+        two((m / 1440, "d"), (m / 60 % 24, "h"))
     } else if m >= 60 {
-        format!("{}h {}m", m / 60, m % 60)
+        two((m / 60, "h"), (m % 60, "m"))
     } else {
         format!("{m}m")
     }
+}
+
+/// `4h 13m`, or only `4h`.
+fn two(a: (i64, &str), b: (i64, &str)) -> String {
+    let b = if b.0 == 0 { String::new() } else { format!(" {}{}", b.0, b.1) };
+    format!("{}{}{b}", a.0, a.1)
 }
 
 /// The same without rounding, for what somebody has asked for: `1m 30s`.

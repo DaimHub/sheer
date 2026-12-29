@@ -8,14 +8,19 @@ authors.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "smooth"
+name = "sheer"
 path = "src/main.rs"
+
+[features]
+# For `--measure`: count what this program itself keeps in memory, apart from what Windows needs to paint. Not in a release.
+count = []
 
 [dependencies]
 smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true
 smooth-platform.workspace = true
+smooth-phone.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true

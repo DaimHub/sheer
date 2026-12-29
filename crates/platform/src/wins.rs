@@ -1,12 +1,13 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
 use crate::image::{self, Pixels};
-use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
+use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text, Bell};
 use crate::Post;
 use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -47,7 +48,7 @@ pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
 }
 
-fn class(h: HWND) -> String {
+pub(crate) fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -130,16 +131,8 @@ fn owner_of(h: HWND) -> Owner {
 impl Lister {
     /// Front to back.
     pub fn list(&self) -> Vec<Win> {
-        unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
-            unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
-            true.into()
-        }
-        let mut all: Vec<HWND> = Vec::with_capacity(256);
-        unsafe {
-            let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
-        }
         let mut owners = self.owners.borrow_mut();
-        let out: Vec<Win> = all
+        let out: Vec<Win> = all()
             .into_iter()
             .filter(|h| on_taskbar(*h))
             .filter_map(|h| {
@@ -193,10 +186,30 @@ pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
 pub fn root_owner(h: isize) -> isize {
     unsafe { id(GetAncestor(hwnd(h), GA_ROOTOWNER)) }
 }
+/// Every top-level window, seen or not.
+pub fn all() -> Vec<HWND> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::with_capacity(256);
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
+    }
+    all
+}
 pub fn pid(h: HWND) -> u32 {
     let mut p = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
+}
+/// There is nothing of it on any screen, whatever lies on it.
+pub fn hidden(h: HWND) -> bool {
+    unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || cloaked(h) }
+}
+/// It is there, if only on the taskbar.
+pub fn visible(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)).as_bool() }
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
@@ -529,18 +542,45 @@ pub enum Change {
     List,
     /// Another process took the foreground.
     Foreground,
-    /// The window in front moved or changed size; only with `FOLLOW`.
+    /// The user took hold of a window with the mouse or by its menu, to move it or to change its size; and let go of it,
+    /// which may also be `List`.
+    Grabbed(isize),
+    Dropped(isize),
+    /// The window in front moved or changed size.
     Moved,
+    /// The same of the one that is followed, for every step it takes; see `follow`.
+    Followed,
     /// A taskbar window of Explorer was shown.
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
 }
 
-/// Report `Change::Moved` as well.
-pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// What Windows draws itself is in windows of this kind: its banners, the start menu, the search.
+const BANNER: &str = "Windows.UI.Core.CoreWindow";
+
+/// Rings when a window is shown, whoever it belongs to.
+static SHOWS: LazyLock<Option<Bell>> = LazyLock::new(Bell::new);
+/// Wait until some window is shown, for at most `ms`. Only for one thread, and only after `watch`.
+pub fn next_shown(ms: u32) {
+    match &*SHOWS {
+        Some(b) => drop(b.wait(ms)),
+        None => std::thread::sleep(Duration::from_secs(2)),
+    }
+}
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
+
+static FOLLOW: AtomicIsize = AtomicIsize::new(0);
+static STEPPED: AtomicBool = AtomicBool::new(false);
+/// Tell every step of this window, as long as it is in front; 0 for none.
+pub fn follow(h: isize) {
+    FOLLOW.store(h, Relaxed);
+}
+/// Call before looking where it is. Steps until then are one.
+pub fn caught_up() {
+    STEPPED.store(false, SeqCst);
+}
 
 thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
@@ -557,12 +597,16 @@ pub fn watch(post: Post<Change>) {
         }
         let what = match ev {
             EVENT_SYSTEM_FOREGROUND => {
-                follow(h);
+                stay_with(h);
                 Change::Foreground
             }
+            EVENT_SYSTEM_MOVESIZESTART => Change::Grabbed(id(h)),
             // It may be on another screen now, which changes the list.
-            EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_SYSTEM_MOVESIZEEND => Change::Dropped(id(h)),
             EVENT_OBJECT_LOCATIONCHANGE => {
+                if id(h) == FOLLOW.load(Relaxed) && !STEPPED.swap(true, SeqCst) {
+                    tell(Change::Followed);
+                }
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
                     return;
@@ -571,8 +615,12 @@ pub fn watch(post: Post<Change>) {
                 Change::Moved
             }
             EVENT_OBJECT_SHOW => {
+                if let Some(b) = &*SHOWS {
+                    b.ring();
+                }
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+                    BANNER => return crate::notify::banner(),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
                     _ => return,
                 }
@@ -582,7 +630,14 @@ pub fn watch(post: Post<Change>) {
                     return;
                 }
                 SHOWN.set(Some(now));
+                // Here already: the interface may be busy with the same change of windows.
+                crate::taskbar::cover();
                 Change::Taskbar
+            }
+            // The window of the banners is always there, and only covered up in between.
+            EVENT_OBJECT_UNCLOAKED if class(h) == BANNER => {
+                crate::notify::banner();
+                Change::List
             }
             _ => Change::List,
         };
@@ -596,17 +651,15 @@ pub fn watch(post: Post<Change>) {
         });
     }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
-    fn follow(h: HWND) {
+    fn stay_with(h: HWND) {
         unsafe {
             if let Some(old) = FOLLOWED.take() {
                 let _ = UnhookWinEvent(old);
             }
-            if FOLLOW.load(Relaxed) {
-                let thread = GetWindowThreadProcessId(h, None);
-                if thread != 0 {
-                    let e = EVENT_OBJECT_LOCATIONCHANGE;
-                    FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
-                }
+            let thread = GetWindowThreadProcessId(h, None);
+            if thread != 0 {
+                let e = EVENT_OBJECT_LOCATIONCHANGE;
+                FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
             }
         }
     }
@@ -615,13 +668,13 @@ pub fn watch(post: Post<Change>) {
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
-        follow(GetForegroundWindow());
+        stay_with(GetForegroundWindow());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);

@@ -1,11 +1,16 @@
 //! Devices shared by the whole process, and surfaces to paint on.
+use crate::early::{Early, Letters, Machine};
 use crate::painter::{Painter, Shared};
+use crate::scene::Scene;
+use crate::tally;
+use smooth_shapes::damage::{bare, damage, Mark, Px};
+use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -14,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::WinRT::Composition::*;
 use windows::UI::Composition::*;
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
 pub struct Gfx {
     pub compositor: Compositor,
@@ -30,7 +35,7 @@ pub struct Gfx {
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
 /// movement after that belongs to the system compositor. A device on the graphics card paints no
 /// faster and costs some 80 MB of driver memory, a dozen threads, and on laptops an awake card.
-fn d3d_device() -> Result<ID3D11Device> {
+pub(crate) fn d3d_device() -> Result<ID3D11Device> {
     unsafe {
         let mut dev = None;
         let mut last = Error::empty();
@@ -44,21 +49,28 @@ fn d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// Whoever has it, only one thread at a time paints.
+pub(crate) fn factory() -> Result<ID2D1Factory1> {
+    unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
+}
+
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
-        unsafe {
-            let compositor = Compositor::new()?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let d3d = d3d_device()?;
-            let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
-            let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
-        }
+        Self::made(Compositor::new()?, (Machine::new()?, Letters::new(&[])?))
+    }
+    /// With what other threads have begun to make in the meantime.
+    pub fn after(early: Early) -> Result<Rc<Gfx>> {
+        Self::made(Compositor::new()?, early.finish()?)
+    }
+    fn made(compositor: Compositor, (m, letters): (Machine, Letters)) -> Result<Rc<Gfx>> {
+        let surfaces = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&m.device)? };
+        let shared = Rc::new(Shared::new(&m.factory, letters)?);
+        Ok(Rc::new(Gfx { compositor, shared, factory: m.factory, device: RefCell::new(m.device), d3d: RefCell::new(m.d3d), surfaces, generation: Cell::new(1) }))
     }
     /// Only what is needed to measure text.
     pub fn fonts() -> Result<Shared> {
-        unsafe { Shared::new(&D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?) }
+        Shared::new(&factory()?, Letters::new(&[])?)
     }
     pub fn generation(&self) -> u64 {
         self.generation.get()
@@ -100,10 +112,26 @@ impl Gfx {
             surface: RefCell::new(None),
             size: Cell::new((0, 0)),
             painted: Cell::new(0),
+            room: Cell::default(),
+            exact: Cell::default(),
+            marks: Default::default(),
         })
+    }
+    /// What there is on an area of this size, as far as it is in `seen`.
+    pub fn scene(&self, size: (f32, f32), scale: f32, seen: Rect, draw: impl FnOnce(&mut Painter)) -> Scene {
+        let (from, pieces) = (tally::begin(), RefCell::default());
+        draw(&mut Painter::new(&pieces, &self.shared, scale, size, seen));
+        let s = Scene { pieces: pieces.into_inner(), scale };
+        tally::look(from, s.pieces());
+        s
     }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
     pub fn offscreen(&self, w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
+        let size = (w as f32 / scale, h as f32 / scale);
+        let scene = self.scene(size, scale, rect(0.0, 0.0, size.0, size.1), draw);
+        self.memory(w, h, |dc| scene.play(self, dc, &Px::new(0, 0, w as i32, h as i32), (0, 0)))
+    }
+    fn memory(&self, w: u32, h: u32, draw: impl FnOnce(&ID2D1DeviceContext)) -> Result<Vec<u8>> {
         unsafe {
             let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
@@ -114,9 +142,7 @@ impl Gfx {
             let read = dc.CreateBitmap(size, None, 0, &props)?;
             dc.SetTarget(&target);
             dc.BeginDraw();
-            dc.Clear(None);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 };
-            draw(&mut Painter::new(&dc, self, base, scale, (w as f32 / scale, h as f32 / scale)));
+            draw(&dc);
             dc.EndDraw(None, None)?;
             read.CopyFromBitmap(None, &target, None)?;
             let m = read.Map(D2D1_MAP_OPTIONS_READ)?;
@@ -128,6 +154,20 @@ impl Gfx {
             Ok(out)
         }
     }
+    /// How many bytes are wrong when only what differs is painted to get from one scene to another, and how many pixels that
+    /// were. For checks: there may be none.
+    pub fn mend(&self, (w, h): (i32, i32), old: &Scene, new: &Scene) -> Result<(usize, i64)> {
+        let (all, at) = (Px::new(0, 0, w, h), (13, 7));
+        let parts = damage(&old.marks(&all), &new.marks(&all), &[]);
+        // It lies somewhere on something larger, as it does with Windows.
+        let (tw, th) = (w as u32 + 26, h as u32 + 14);
+        let mended = self.memory(tw, th, |dc| {
+            old.play(self, dc, &all, at);
+            parts.iter().for_each(|p| new.play(self, dc, p, (at.0 + p.l, at.1 + p.t)));
+        })?;
+        let whole = self.memory(tw, th, |dc| new.play(self, dc, &all, at))?;
+        Ok((mended.iter().zip(&whole).filter(|(a, b)| a != b).count(), parts.iter().map(Px::area).sum()))
+    }
 }
 
 /// A piece of painted content: one visual, one surface.
@@ -137,50 +177,92 @@ pub struct Layer {
     gfx: Rc<Gfx>,
     surface: RefCell<Option<CompositionDrawingSurface>>,
     size: Cell<(i32, i32)>,
+    /// How large the surface is. It does not shrink, so that going back and forth between two sizes paints only what differs.
+    room: Cell<(i32, i32)>,
+    /// All of the surface is to be seen, stretched to the size of the visual.
+    exact: Cell<bool>,
     painted: Cell<u64>,
+    /// What is on it.
+    marks: RefCell<Vec<Mark>>,
 }
 
 impl Layer {
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
-        let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
-        unsafe {
-            let mut slot = self.surface.borrow_mut();
-            if slot.is_none() {
-                let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
-                self.brush.SetSurface(&s)?;
-                self.brush.SetStretch(CompositionStretch::None)?;
-                self.brush.SetHorizontalAlignmentRatio(0.0)?;
-                self.brush.SetVerticalAlignmentRatio(0.0)?;
-                self.visual.SetBrush(&self.brush)?;
-                *slot = Some(s);
-                self.size.set(px);
+        self.show(&self.gfx.scene((w, h), scale, rect(0.0, 0.0, w, h), draw), 0, w, h)
+    }
+    /// Show the part of a scene that is `w`×`h` DIPs large and begins `top` pixels down. Only what is not there yet is painted.
+    pub fn show(&self, scene: &Scene, top: i32, w: f32, h: f32) -> Result<()> {
+        let (px, was, room) = (((w * scene.scale).ceil().max(1.0) as i32, (h * scene.scale).ceil().max(1.0) as i32), self.size.get(), self.room.get());
+        let all = Px::new(0, 0, px.0, px.1);
+        let mut slot = self.surface.borrow_mut();
+        let fits = if self.exact.get() { px == room } else { px.0 <= room.0 && px.1 <= room.1 };
+        let fresh = slot.is_none() || !fits || self.stale();
+        let marks = scene.marks(&all.offset(0, top));
+        let parts = if fresh {
+            vec![]
+        } else {
+            let parts: Vec<Px> = damage(&self.marks.borrow(), &marks, &bare(was, px)).iter().map(|p| p.both(&all)).filter(|p| !p.none()).collect();
+            // A little more is cheaper than to begin several times.
+            if parts.iter().map(Px::area).sum::<i64>() * 4 > all.area() * 3 {
+                vec![all]
+            } else {
+                parts
             }
-            let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
-            if self.size.get() != px {
-                interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
-                self.size.set(px);
-            }
-            self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
-            let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
-            dc.SetDpi(96.0, 96.0);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
-            dc.SetTransform(&base);
-            dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
-            interop.EndDraw()?;
-            self.painted.set(self.gfx.generation());
-            Ok(())
+        };
+        if !fresh && parts.is_empty() && was == px {
+            return Ok(());
         }
+        // Until all of it is done nobody knows what is there.
+        self.painted.set(0);
+        let new = if self.exact.get() || fits { px } else { (px.0.max(room.0), px.1.max(room.1)) };
+        if slot.is_none() {
+            let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: new.0 as f32, Height: new.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+            self.brush.SetSurface(&s)?;
+            self.brush.SetStretch(if self.exact.get() { CompositionStretch::Fill } else { CompositionStretch::None })?;
+            self.brush.SetHorizontalAlignmentRatio(0.0)?;
+            self.brush.SetVerticalAlignmentRatio(0.0)?;
+            self.visual.SetBrush(&self.brush)?;
+            self.room.set(new);
+            *slot = Some(s);
+        }
+        let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
+        if !fits && self.room.get() != new {
+            unsafe { interop.Resize(windows::Win32::Foundation::SIZE { cx: new.0, cy: new.1 })? }
+            self.room.set(new);
+        }
+        if was != px {
+            self.size.set(px);
+            self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
+        }
+        // The first time all of a surface has to be painted, also what is not to be seen yet.
+        let room = Px::new(0, 0, self.room.get().0, self.room.get().1);
+        for p in if fresh { vec![room] } else { parts } {
+            let (from, mut at, area) = (tally::begin(), POINT::default(), RECT { left: p.l, top: p.t, right: p.r, bottom: p.b });
+            unsafe {
+                let dc: ID2D1DeviceContext = interop.BeginDraw((p != room).then_some(&area as *const _), &mut at)?;
+                scene.play(&self.gfx, &dc, &p.offset(0, top), (at.x, at.y));
+                interop.EndDraw()?;
+            }
+            tally::paint(from, p.area() as u64);
+        }
+        *self.marks.borrow_mut() = marks;
+        self.painted.set(self.gfx.generation());
+        Ok(())
     }
     /// Pixels that scale with the visual, for things that get magnified.
     pub fn stretch(&self) -> Result<()> {
+        self.exact.set(true);
         self.brush.SetStretch(CompositionStretch::Fill)
     }
     /// The device was replaced since this was painted.
     pub fn stale(&self) -> bool {
         self.painted.get() != self.gfx.generation()
+    }
+    /// How many pixels it has.
+    pub fn area(&self) -> u64 {
+        let (w, h) = self.room.get();
+        w as u64 * h as u64
     }
     pub fn brush(&self) -> &CompositionSurfaceBrush {
         &self.brush

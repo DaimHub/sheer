@@ -73,6 +73,10 @@ impl Frame {
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }
+    /// What it can be seen on is larger now, or smaller.
+    pub fn spread(&self, area: (f32, f32)) -> Result<()> {
+        self.visual.SetSize(v2(area.0, area.1))
+    }
     /// Glides when it is already showing, otherwise appears in place.
     pub fn go(&self, r: Rect, radius: f32, on: Option<Spring>, time: Duration) -> Result<()> {
         let was = self.at.replace(Some(r));
@@ -179,7 +183,7 @@ pub struct Marquee {
     _mask: Layer,
 }
 impl Marquee {
-    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle) -> Result<Marquee> {
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle, halo: Color) -> Result<Marquee> {
         let c = &gfx.compositor;
         // The edge on the left lies before the text, so its first letter is whole at rest.
         const SOFT: f32 = 8.0;
@@ -188,6 +192,7 @@ impl Marquee {
         let (w, h) = (r.w / scale, r.h / scale);
         let line = gfx.layer()?;
         line.paint(one + w, h, scale, |p| {
+            p.halo = halo;
             p.text(text, rect(SOFT, 0.0, one, h), style);
             p.text(text, rect(SOFT + one, 0.0, one, h), style);
         })?;

@@ -1,9 +1,9 @@
 //! Hiding the Windows taskbar, and always being able to bring it back.
 //!
-//! Before anything is hidden the original state is written to a file. As long as that file
-//! exists the taskbar is ours to restore: on exit, by the guard process, or on the next start.
+//! Before anything is hidden the original state is written to a file, and onto the taskbar itself in case the file is
+//! lost. As long as one of them says so the taskbar is ours to restore: on exit, by the guard process, or on the next start.
 use crate::util::data_dir;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -84,6 +84,9 @@ pub fn run_dialog() -> bool {
 fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() }
 }
+fn state() -> u32 {
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) as u32 }
+}
 fn set_state(state: u32) {
     if let Some(h) = explorer_bars().first() {
         let mut d = data(*h);
@@ -99,7 +102,7 @@ fn ask(what: impl FnOnce() + Send + 'static) {
     static ASKER: OnceLock<Sender<Job>> = OnceLock::new();
     let asker = ASKER.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
-        crate::util::thread("taskbar", move || rx.into_iter().for_each(|job| job()));
+        crate::util::always("taskbar", move || rx.iter().for_each(|job| job()));
         tx
     });
     let _ = asker.send(Box::new(what));
@@ -123,31 +126,100 @@ pub fn finish(time: Duration) -> bool {
     }
 }
 
-/// It is being given back, so nobody may hide it again.
-static RETURNED: AtomicBool = AtomicBool::new(false);
+/// Kept on a taskbar that was made clear, so whoever puts it back knows, also another process. The value says what
+/// it was like.
+const CLEAR: PCWSTR = w!("Sheer.Clear");
+const WAS_PLAIN: isize = 1;
+const WAS_LAYERED: isize = 2;
+/// Beside it: the state the taskbar was in, plus one.
+const STATE: PCWSTR = w!("Sheer.State");
+
+/// Explorer shows its taskbars again now and then, such as when a game loses the screen. They are hidden again at once,
+/// but a frame or two of them would be seen, unless they are see-through as well. `was`: the state it was in. Waits for Explorer.
+fn clear(h: HWND, was: u32) {
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let layered = style & WS_EX_LAYERED.0 as isize != 0;
+        if GetPropW(h, CLEAR).is_invalid() {
+            let how = if layered { WAS_LAYERED } else { WAS_PLAIN };
+            // Without the note nobody would make it solid again.
+            if SetPropW(h, CLEAR, Some(HANDLE(how as _))).is_err() {
+                return;
+            }
+            let _ = SetPropW(h, STATE, Some(HANDLE((was as isize + 1) as _)));
+        } else if layered && alpha(h) == Some(0) {
+            return;
+        }
+        if !layered {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        }
+        if SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_err() {
+            solid(h);
+        }
+    }
+}
+fn alpha(h: HWND) -> Option<u8> {
+    let (mut a, mut how) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut how)) }.ok()?;
+    how.contains(LWA_ALPHA).then_some(a)
+}
+/// Undo `clear`. What can be seen comes first and needs no answer.
+fn solid(h: HWND) {
+    unsafe {
+        let was = GetPropW(h, CLEAR).0 as isize;
+        if was == 0 {
+            return;
+        }
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        if was == WAS_PLAIN {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+        }
+        let _ = RemovePropW(h, CLEAR);
+        let _ = RemovePropW(h, STATE);
+    }
+}
+/// The state of the taskbar before it was hidden. `None`: nobody has hidden it. The note may be gone, with the whole folder, while
+/// the taskbar is still out of sight.
+fn before(note: &Path, bars: &[HWND]) -> Option<u32> {
+    let said = std::fs::read_to_string(note).ok().map(|t| t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
+    said.or_else(|| {
+        let marked = bars.iter().find(|h| !unsafe { GetPropW(**h, CLEAR) }.is_invalid())?;
+        let state = unsafe { GetPropW(*marked, STATE) }.0 as isize;
+        Some(if state > 0 { state as u32 - 1 } else { ABS_ALWAYSONTOP })
+    })
+}
+
+/// It is not ours, or is being given back, so nobody may hide it again. A copy that never took it leaves it alone, even
+/// if there is a note of another one.
+static RETURNED: AtomicBool = AtomicBool::new(true);
 
 pub fn hidden() -> bool {
-    note().exists()
+    before(&note(), &explorer_bars()).is_some()
 }
 pub fn hide() {
     ask(|| {
-        let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
-        if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+        let was = before(&note(), &explorer_bars()).unwrap_or_else(state);
+        if !note().exists() && smooth_core::store::write_atomic(&note(), was.to_string().as_bytes()).is_err() {
             return;
         }
         RETURNED.store(false, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
+        explorer_bars().into_iter().for_each(|h| clear(h, was));
         set_state(ABS_AUTOHIDE);
         cover();
     });
 }
 /// Hide what Explorer has shown again.
 pub fn cover() {
-    if RETURNED.load(SeqCst) || !hidden() {
+    if RETURNED.load(SeqCst) {
         return;
     }
-    for h in explorer_bars() {
+    let bars = explorer_bars();
+    if before(&note(), &bars).is_none() {
+        return;
+    }
+    for h in bars {
         unsafe {
             if IsWindowVisible(h).as_bool() {
                 // Not waiting: if Explorer hangs, the bar must not hang with it.
@@ -160,8 +232,13 @@ pub fn cover() {
 pub fn cover_again() {
     cover();
     ask(|| {
-        if !RETURNED.load(SeqCst) && hidden() {
-            set_state(ABS_AUTOHIDE);
+        let bars = explorer_bars();
+        if let Some(was) = before(&note(), &bars).filter(|_| !RETURNED.load(SeqCst)) {
+            bars.into_iter().for_each(|h| clear(h, was));
+            // Being told makes Explorer arrange its taskbars anew, and it may show one of them again over that.
+            if state() & ABS_AUTOHIDE == 0 {
+                set_state(ABS_AUTOHIDE);
+            }
             cover();
         }
     });
@@ -175,8 +252,8 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
-    let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
+    let Some(was) = before(&note(), &bars) else { return };
     if bars.is_empty() {
         // Explorer is not running; it will start with a visible taskbar and the note stays for later.
         return;
@@ -190,7 +267,8 @@ pub fn restore() {
         }
     };
     show();
-    set_state(t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
+    bars.iter().for_each(|h| solid(*h));
+    set_state(was);
     // Not before Explorer has answered. If it never does, there still is something for the guard to go by.
     let _ = std::fs::remove_file(note());
     // Another copy that is still running may have hidden it in the meantime.
@@ -213,7 +291,7 @@ pub fn settle() {
             ok && inside * 2 > (r.right - r.left) * (r.bottom - r.top) && !PtInRect(&r, p).as_bool()
         })
     };
-    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+    let state = state();
     if state & ABS_AUTOHIDE != 0 && !hidden() && stuck() {
         set_state(ABS_ALWAYSONTOP);
         set_state(state);
@@ -288,10 +366,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "shows the real desktop twice, run with Smooth replacing the taskbar"]
+    #[ignore = "shows the real desktop twice, run with Sheer replacing the taskbar"]
     fn show_desktop_minimizes_and_restores_a_window() {
         unsafe {
-            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Smooth test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 240, 100, None, None, None, None).unwrap();
+            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Sheer test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 240, 100, None, None, None, None).unwrap();
             let settle = || {
                 let until = Instant::now() + Duration::from_millis(800);
                 while Instant::now() < until {
@@ -312,6 +390,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_made_clear_can_be_put_back() {
+        unsafe {
+            for ex in [WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW | WS_EX_LAYERED] {
+                let h = CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+                let before = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                // Twice changes nothing, and does not forget what it was like.
+                for _ in 0..2 {
+                    clear(h, ABS_AUTOHIDE);
+                    assert_eq!(alpha(h), Some(0));
+                }
+                solid(h);
+                assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE), before);
+                assert!(alpha(h).is_none_or(|a| a == 255) && GetPropW(h, CLEAR).is_invalid());
+                DestroyWindow(h).unwrap();
+            }
+        }
+    }
+    /// Somebody may delete the folder while the taskbar is out of sight. It has to come back all the same, and as it was.
+    #[test]
+    fn it_is_known_to_be_hidden_without_the_note() {
+        unsafe {
+            let bars: Vec<HWND> = (0..2).map(|_| CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap()).collect();
+            let note = std::env::temp_dir().join(format!("sheer-taskbar-{}.txt", std::process::id()));
+            assert_eq!(before(&note, &bars), None);
+            for was in [0, ABS_AUTOHIDE, ABS_ALWAYSONTOP, ABS_AUTOHIDE | ABS_ALWAYSONTOP] {
+                std::fs::write(&note, was.to_string()).unwrap();
+                assert_eq!((before(&note, &bars), before(&note, &[])), (Some(was), Some(was)));
+                // Explorer may have made one of them only now.
+                clear(bars[1], was);
+                std::fs::remove_file(&note).unwrap();
+                assert_eq!((before(&note, &bars), before(&note, &[])), (Some(was), None));
+                // Left by a copy that did not write it down there.
+                let _ = RemovePropW(bars[1], STATE);
+                assert_eq!(before(&note, &bars), Some(ABS_ALWAYSONTOP));
+                bars.iter().for_each(|h| solid(*h));
+                assert_eq!(before(&note, &bars), None);
+            }
+            for bad in ["", "x", "-1", "99999999999999"] {
+                std::fs::write(&note, bad).unwrap();
+                assert_eq!(before(&note, &bars), Some(ABS_ALWAYSONTOP), "{bad:?}");
+            }
+            std::fs::remove_file(&note).unwrap();
+            bars.into_iter().for_each(|h| DestroyWindow(h).unwrap());
+        }
+    }
     #[test]
     fn strip_rect_and_work_area_check_top_and_bottom() {
         let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };

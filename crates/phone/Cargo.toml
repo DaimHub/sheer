@@ -1,0 +1,15 @@
+[package]
+name = "smooth-phone"
+description = "Finds a phone on the network and talks to its KDE Connect app; free of OS code, so that it can be tested against the real one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+smooth-core.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+rustls.workspace = true
+socket2.workspace = true

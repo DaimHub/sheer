@@ -7,6 +7,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
@@ -14,14 +15,55 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Blocks, so call it on its own thread.
 pub fn file() -> Option<String> {
+    ask(|d| unsafe {
+        let name = HSTRING::from(tr("Picture"));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp") }])
+    })
+}
+/// The same for a folder.
+pub fn folder() -> Option<String> {
+    ask(|d| unsafe { d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM) })
+}
+/// The same for any number of files.
+pub fn files() -> Vec<String> {
+    let of = |d: IFileOpenDialog| unsafe {
+        let all = d.GetResults()?;
+        (0..all.GetCount()?).map(|i| all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH).map(smooth_platform::util::take)).collect::<Result<_>>()
+    };
+    show(|d| unsafe { d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM) }).and_then(|d| of(d).ok()).unwrap_or_default()
+}
+fn ask(prepare: impl FnOnce(&IFileOpenDialog) -> Result<()>) -> Option<String> {
+    let d = show(prepare)?;
+    unsafe { d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take) }
+}
+fn show(prepare: impl FnOnce(&IFileOpenDialog) -> Result<()>) -> Option<IFileOpenDialog> {
     unsafe {
         CoUninitialize();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        let name = HSTRING::from(tr("Picture"));
-        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp") }]).ok()?;
-        d.Show(None).ok()?;
-        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+        prepare(&d).ok()?;
+        in_front(|| d.Show(None)).ok()?;
+        Some(d)
+    }
+}
+/// The settings stay open, and in front of everything. A window to choose a file in would open behind them, so those that
+/// this thread opens on the way stay in front as well.
+fn in_front<R>(ask: impl FnOnce() -> R) -> R {
+    unsafe extern "system" fn comes(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if code == HCBT_ACTIVATE as i32 {
+                let _ = SetWindowPos(HWND(w.0 as _), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            CallNextHookEx(None, code, w, l)
+        }
+    }
+    unsafe {
+        let hook = SetWindowsHookExW(WH_CBT, Some(comes), None, GetCurrentThreadId());
+        let r = ask();
+        if let Ok(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        r
     }
 }
 
@@ -116,4 +158,23 @@ pub fn colour(link: &Link) {
         }
         STATE.store(IDLE, SeqCst);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_choice_comes_in_front_of_the_settings() {
+        unsafe {
+            let make = || CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("choice"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+            let stays = |h| GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let open = |h| {
+                let _ = ShowWindow(h, SW_SHOW);
+                stays(h)
+            };
+            let (a, b) = (make(), make());
+            assert_eq!((in_front(|| open(a)), open(b)), (true, false));
+            [a, b].into_iter().for_each(|w| DestroyWindow(w).unwrap());
+        }
+    }
 }

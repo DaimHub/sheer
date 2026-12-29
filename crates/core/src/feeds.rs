@@ -49,34 +49,73 @@ pub fn sky(code: i64) -> Sky {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Weather {
+/// The weather at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    /// In seconds, on the clocks of the town.
+    pub at: i64,
     pub temp: f32,
     pub feels: f32,
     pub wind: f32,
     pub humidity: f32,
     pub sky: Sky,
     pub day: bool,
-    /// Local hour, temperature, sky, chance of rain.
-    pub hours: Vec<(u8, f32, Sky, f32)>,
+    /// The chance of rain.
+    pub rain: f32,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weather {
+    pub now: Moment,
+    /// This hour and those after it.
+    pub hours: Vec<Moment>,
     /// Date, low, high, sky.
     pub days: Vec<(Date, f32, f32, Sky)>,
+    /// How far the clocks of the town are ahead of UTC, in seconds.
+    pub ahead: i64,
+}
+const HOUR: i64 = 3600;
+
+impl Weather {
+    /// Time goes on, also without a network. What was expected for this hour then takes the place of what was measured
+    /// an hour ago. True if anything has changed. Without `hours` nothing is known any more.
+    pub fn turn(&mut self, utc: i64) -> bool {
+        let now = utc + self.ahead;
+        let (hours, days) = (self.hours.len(), self.days.len());
+        self.hours.retain(|h| h.at + HOUR > now);
+        self.days.retain(|d| d.0 >= Date::of(now));
+        let old = now - self.now.at >= HOUR;
+        if let Some(h) = self.hours.first().filter(|h| old && h.at <= now) {
+            self.now = *h;
+        }
+        old || (hours, days) != (self.hours.len(), self.days.len())
+    }
 }
 
 pub fn weather(json: &str) -> Option<Weather> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let c = v.get("current")?;
     let f = |x: &Value| x.as_f64().unwrap_or(0.0) as f32;
-    let now = c["time"].as_str()?;
+    // As in `2026-12-24T11:15`.
+    let time = |x: &Value| {
+        let (day, clock) = x.as_str()?.split_once('T')?;
+        let (h, m) = clock.split_once(':')?;
+        Some(Date::parse(day)?.at(h.parse::<u8>().ok()? as i64 * 60 + m.parse::<u8>().ok()? as i64))
+    };
+    let moment = |x: &dyn Fn(&str) -> Value| {
+        Some(Moment {
+            at: time(&x("time"))?,
+            temp: f(&x("temperature_2m")),
+            feels: f(&x("apparent_temperature")),
+            wind: f(&x("wind_speed_10m")),
+            humidity: f(&x("relative_humidity_2m")),
+            sky: sky(x("weather_code").as_i64()?),
+            day: x("is_day").as_i64() != Some(0),
+            rain: f(&x("precipitation_probability")),
+        })
+    };
+    let c = v.get("current")?;
+    let now = moment(&|k| c[k].clone())?;
     let h = &v["hourly"];
-    let hours = h["time"]
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.as_str().is_some_and(|t| t >= now.get(..13).unwrap_or(now)))
-        .take(24)
-        .filter_map(|(i, t)| Some((t.as_str()?.get(11..13)?.parse().ok()?, f(&h["temperature_2m"][i]), sky(h["weather_code"][i].as_i64()?), f(&h["precipitation_probability"][i]))))
-        .collect();
+    let hours = (0..h["time"].as_array()?.len()).filter_map(|i| moment(&|k| h[k][i].clone())).filter(|h| h.at + HOUR > now.at).collect();
     let d = &v["daily"];
     let days = d["time"]
         .as_array()?
@@ -84,16 +123,7 @@ pub fn weather(json: &str) -> Option<Weather> {
         .enumerate()
         .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?))))
         .collect();
-    Some(Weather {
-        temp: f(&c["temperature_2m"]),
-        feels: f(&c["apparent_temperature"]),
-        wind: f(&c["wind_speed_10m"]),
-        humidity: f(&c["relative_humidity_2m"]),
-        sky: sky(c["weather_code"].as_i64()?),
-        day: c["is_day"].as_i64() != Some(0),
-        hours,
-        days,
-    })
+    Some(Weather { now, hours, days, ahead: v["utc_offset_seconds"].as_i64().unwrap_or(0) })
 }
 
 /// The public contributions calendar of a GitHub profile: `(date, level 0-4, count)`, oldest first.
@@ -155,8 +185,45 @@ mod tests {
           "daily":{"time":["2026-12-24"],"temperature_2m_min":[1],"temperature_2m_max":[7],"weather_code":[95]}}"#,
         )
         .unwrap();
-        assert_eq!((w.sky, w.hours.len(), w.hours[0].0, w.days[0].3), (Sky::Rain, 2, 11, Sky::Storm));
+        assert_eq!((w.now.sky, w.hours.len(), w.hours[0].at, w.days[0].3), (Sky::Rain, 2, Date::new(2026, 12, 24).at(11 * 60), Sky::Storm));
         assert!(weather("{}").is_none());
+    }
+    #[test]
+    fn the_weather_goes_on_without_a_network() {
+        let day = Date::new(2026, 12, 24);
+        let sample = |at: i64| Moment { at, temp: (at / HOUR % 50) as f32, feels: 0.0, wind: 0.0, humidity: 0.0, sky: Sky::Clear, day: true, rain: 0.0 };
+        let mut seed = 7u64;
+        let mut some = |n: i64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as i64 % n
+        };
+        for _ in 0..500 {
+            // Asked at some minute of the day, somewhere on earth.
+            let (ahead, asked) = ((some(105) - 48) * 900, some(24 * 60));
+            let first = day.at(asked - asked % 60);
+            let mut w = Weather {
+                now: Moment { temp: 99.0, ..sample(day.at(asked)) },
+                hours: (0..7 * 24 - asked / 60).map(|h| sample(first + h * HOUR)).collect(),
+                days: (0..7).map(|d| (day.add(d), 0.0, 1.0, Sky::Clear)).collect(),
+                ahead,
+            };
+            let mut here = day.at(asked);
+            assert!(!w.turn(here - ahead), "nothing has changed yet");
+            for _ in 0..40 {
+                let last = w.now.at;
+                here += some(9 * 60) * 60 + some(60);
+                w.turn(here - ahead);
+                assert!(!w.turn(here - ahead) || w.hours.is_empty(), "the same moment again");
+                let Some(h) = w.hours.first() else {
+                    assert!(here >= day.add(7).at(0));
+                    break;
+                };
+                assert!(h.at <= here && here < h.at + HOUR);
+                assert_eq!(w.days[0].0, Date::of(here), "today comes first");
+                assert!(here - w.now.at < HOUR && w.now.at >= last);
+                assert!(w.now.temp == 99.0 && w.now.at == day.at(asked) || w.now == sample(w.now.at));
+            }
+        }
     }
     #[test]
     fn reads_contributions() {

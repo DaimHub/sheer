@@ -33,11 +33,15 @@ fn damage(seed: &str, d: &mut Dice) -> String {
     c.into_iter().collect()
 }
 
+/// How many times as much is tried as usual: `GARBAGE=100 cargo test --test garbage`.
+fn more() -> usize {
+    std::env::var("GARBAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(1)
+}
 fn feed(seeds: &[&str], mut f: impl FnMut(&str)) {
     let mut d = Dice(0x9E37_79B9_7F4A_7C15);
     for s in seeds {
         f(s);
-        for _ in 0..4000 {
+        for _ in 0..4000 * more() {
             f(&damage(s, &mut d));
         }
     }
@@ -71,12 +75,217 @@ fn network_answers() {
 }
 
 #[test]
+fn downloads_on_their_way() {
+    use smooth_core::downloads::*;
+    feed(&[r#"{"list":[{"source":{"url":"https://example.org/a.zip"},"target":{"path":"C:\\d\\a.zip","partFilePath":"C:\\d\\a.fWuLArlr.zip.part"},"totalBytes":60000000,"canceled":true}]}"#], |t| {
+        drop(firefox(t))
+    });
+    feed(&["[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://ada:secret@www.example.org:80/films?x=1#y\r\nHostUrl=https://cdn.example.net/a.zip\r\n"], |t| assert!(!site(t).contains('/')));
+    feed(&[r"C:\d\film.aB3dE6gH.mp4.part", "Unconfirmed 515283.crdownload"], |t| {
+        let _ = (guess(t), partial(t), base(t).len());
+    });
+}
+
+/// Every byte is a letter of this alphabet.
+fn alphabet(_: u32, b: &[u8]) -> Option<String> {
+    Some(b.iter().map(|c| *c as char).collect())
+}
+
+#[test]
+fn what_a_mail_server_says() {
+    use smooth_core::imap::{Answer, Reader};
+    use smooth_core::mail::*;
+    let pages = &alphabet;
+    let mut read = 0;
+    feed(
+        &[
+            "* 2 FETCH (UID 9 INTERNALDATE \"24-Dec-2026 06:00:18 +0100\" FLAGS (\\Seen) ENVELOPE (NIL \"=?utf-8?Q?=C3=A9t=C3=A9?= =?iso-8859-1?B?6Q==?=\" ((\"Ada\" NIL \"ada\" \"example.org\")) NIL NIL NIL NIL NIL NIL \"<a@b>\"))\r\n",
+            "* 1 FETCH (UID 4 BODYSTRUCTURE (((\"text\" \"plain\" (\"charset\" \"utf-8\" \"format\" \"flowed\") NIL NIL \"base64\" 9 1)(\"text\" \"html\" NIL NIL NIL \"7bit\" 900 9) \"alternative\")(\"application\" \"pdf\" (\"name*\" \"utf-8''%C3%A9.pdf\") NIL NIL \"base64\" 780 NIL (\"attachment\" (\"filename\" \"a.pdf\"))) \"mixed\"))\r\n",
+            "* LIST (\\HasNoChildren \\Trash) \"/\" \"[Gmail]/Corbeille\"\r\n* LIST () NIL {7}\r\nArchive\r\na1 OK [CAPABILITY IMAP4rev1 IDLE] done\r\n",
+            "+ idling\r\n* 5 EXISTS\r\n* BYE going home\r\na2 NO [AUTHENTICATIONFAILED] who?\r\n",
+        ],
+        |t| {
+            let mut r = Reader::default();
+            r.push(t.as_bytes());
+            // It comes in pieces, and what is broken off is not the end.
+            r.push(b"\r\na9 OK\r\n");
+            let mut lines = vec![];
+            for _ in 0..50 {
+                match r.take() {
+                    Ok(Some(Answer::Data(v))) => {
+                        let said = v.last().unwrap();
+                        if let Some(l) = letter(said, pages) {
+                            read += 1;
+                            assert!(!l.subject.contains(['\n', '\0']) && !l.sender().contains('\n'));
+                        }
+                        let p = parts(said.after("BODYSTRUCTURE"), pages);
+                        let _ = p.files.iter().chain(&p.text).map(Part::bytes).fold(0u64, u64::saturating_add);
+                        lines.push(v);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            let _ = (folder(&lines, Place::Bin), folder(&lines, Place::Archive));
+        },
+    );
+    assert!(read > 1000, "{read}");
+}
+
+#[test]
+fn letters_to_read() {
+    use smooth_core::{mail, mime, reading};
+    let look = |v: Vec<reading::Line>| {
+        for l in &v {
+            let n = l.text.chars().count();
+            let mut end = 0;
+            for (a, b, url) in &l.links {
+                assert!(end <= *a && a < b && *b <= n && url.starts_with("http") && !url.contains(char::is_whitespace), "{l:?}");
+                assert!(!reading::site(url).contains('/'));
+                end = *b;
+            }
+        }
+        let _ = reading::joined(&v);
+    };
+    feed(
+        &[
+            "<html><head><style>a{b:c}</style><title>x</title></head><body><h1>Hello&nbsp;you</h1><p>See <a href=\"https://example.org/a?b=1&amp;c=2\">the <b>plan</b></a>,<br>and <a href='javascript:x'>this</a>.</p><blockquote>Then<blockquote>before</blockquote></blockquote><ul><li>one<li>two</ul><table><tr><td>a</td><td>b</td></tr></table><div style=\"display:none\">hidden</div><!-- no --></body></html>",
+            "&lt;&#233;&#x1F600;&hellip;&#0;&#xD800;&bogus;&<script>if(a<b){}</script><pre> a\n  b</pre>",
+        ],
+        |t| look(reading::page(t)),
+    );
+    feed(&["Hello,\n> > before https://example.org/plan_(1)?a=1, and\n> then \nhttp://b.example \nmore\n-- \nAda"], |t| {
+        for (flowed, no_space) in [(false, false), (true, false), (true, true)] {
+            look(reading::plain(t, flowed, no_space));
+        }
+    });
+    feed(&["=?utf-8?Q?=C3=A9t=C3=A9_?= =?iso-8859-1?B?6Q==?= b =?x?y?z?=", "utf-8'fr'%C3%A9%20.pdf", "=C3=A9=\r\n 6Q==\r\n"], |t| {
+        let b = t.as_bytes();
+        let _ = (mime::words(b, &alphabet), mime::percent(b, &alphabet), mime::unpack(b, "quoted-printable"), mime::to_base64(&mime::unpack(b, "base64")));
+        assert!(!mime::words(b, &|_, _| None).contains('\n'));
+    });
+    feed(&["ada.b@example.org", "Ada <ada@yahoo.fr>"], |t| {
+        let _ = (mail::service(t), mail::taken_by(&[t.into()]), mail::at_host(t));
+        assert!(mail::domain(t).is_none_or(|d| d.contains('.') && !d.contains(['@', '/', ' '])));
+    });
+}
+
+#[test]
+fn what_a_phone_says() {
+    use phone::{Device, Packet, Said, Trust};
+    let lines = [
+        r#"{"id":1,"type":"kdeconnect.identity","body":{"deviceId":"740bd4b9_b418_4ee4_97d6_caf1da8151be","deviceName":"Ada's phone","deviceType":"phone","protocolVersion":8,"incomingCapabilities":["kdeconnect.ping"],"tcpPort":1716,"targetDeviceId":"x","targetProtocolVersion":8}}"#,
+        r#"{"id":1,"type":"kdeconnect.pair","body":{"pair":true,"timestamp":1798440000}}"#,
+        r#"{"id":1,"type":"kdeconnect.notification","body":{"id":"0|a|1","appName":"Chat","title":"Ola","text":"See you","ticker":"Ola: See you","isClearable":true,"requestReplyId":"r","time":"1798440000000","actions":["Read"],"payloadHash":"abc","groupName":"Boat","conversation":[{"sender":"Ola","content":"Hi"},{"content":"There"}]},"payloadSize":120,"payloadTransferInfo":{"port":1739}}"#,
+        r#"{"id":1,"type":"kdeconnect.telephony","body":{"event":"ringing","phoneNumber":"+33612345678","contactName":"Ola","isCancel":"true"}}"#,
+        r#"{"id":1,"type":"kdeconnect.connectivity_report","body":{"signalStrengths":{"6":{"networkType":"LTE","signalStrength":3},"7":{"networkType":"5G","signalStrength":4}}}}"#,
+        r#"{"id":1,"type":"kdeconnect.battery","body":{"currentCharge":82,"isCharging":true,"thresholdEvent":0}}"#,
+        r#"{"id":1,"type":"kdeconnect.contacts.response_vcards","body":{"uids":["1"],"1":"BEGIN:VCARD\nFN:Ada\nTEL:1\nEND:VCARD"}}"#,
+        r#"{"id":1,"type":"kdeconnect.share.request","body":{"filename":"../a:b.txt","lastModified":1798440000000,"numberOfFiles":1,"totalPayloadSize":3},"payloadSize":3,"payloadTransferInfo":{"port":1740}}"#,
+    ];
+    feed(&lines, |t| {
+        let Some(p) = Packet::read(t.as_bytes()) else { return };
+        let _ = (Device::read(&p), Trust::read(&p));
+        // A number that is far too long is read a little differently each time.
+        if !p.body.values().any(|v| v.is_f64()) {
+            assert_eq!(Packet::read(&p.line(5)), Some(p.clone()));
+        }
+        match Said::of(&p) {
+            Some(Said::File(f)) => assert!(!f.name.contains(['/', '\\', ':', '\0']) && !f.name.is_empty() && f.name != ".."),
+            Some(Said::Link(l)) => assert!(l.trim_start().get(..4).is_some_and(|h| h.eq_ignore_ascii_case("http"))),
+            _ => {}
+        }
+    });
+    feed(&["../../a/b.txt", "C:\\Windows\\nul.txt", "com¹.tar.gz", "a\u{202e}txt.exe. ."], |t| {
+        let n = phone::file_name(t);
+        assert!(!n.is_empty() && !n.contains(['/', '\\', ':', '"', '|', '*', '?', '<', '>']) && !n.ends_with(['.', ' ']) && n.chars().count() <= 151, "{n}");
+    });
+}
+
+#[test]
+fn what_discord_says() {
+    use discord::{key, Frames, Next, Session};
+    let room = r#"{"cmd":"GET_SELECTED_VOICE_CHANNEL","data":{"id":"200000000000000001","guild_id":"300000000000000001","name":"Pier","voice_states":[{"nick":"Mira","user":{"id":"100000000000000002","username":"mira","avatar":"a_0123abc"},"voice_state":{"self_mute":true}}]}}"#;
+    let lines = [
+        room,
+        r#"{"cmd":"DISPATCH","evt":"READY","data":{"v":1,"user":{"id":"100000000000000001","username":"ada"}}}"#,
+        r#"{"cmd":"AUTHORIZE","evt":"ERROR","data":{"code":5000,"message":"OAuth2 Error: access_denied"},"nonce":"1"}"#,
+        r#"{"cmd":"AUTHENTICATE","data":{"user":{"id":"100000000000000001","username":"ada","global_name":"Ada"}}}"#,
+        r#"{"cmd":"GET_VOICE_SETTINGS","data":{"mute":false,"deaf":true,"input":{"device_id":"{1}","volume":80.5,"available_devices":[{"id":"{1}","name":"Desk"}]},"output":{"volume":150}}}"#,
+        r#"{"cmd":"DISPATCH","evt":"VOICE_CHANNEL_SELECT","data":{"channel_id":"200000000000000002","guild_id":null}}"#,
+        r#"{"cmd":"DISPATCH","evt":"VOICE_STATE_UPDATE","data":{"nick":"Mira","user":{"id":"100000000000000003","username":"mira","avatar":"b2"},"voice_state":{"deaf":true}}}"#,
+    ];
+    let safe = |s: &str, also: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || also.contains(c));
+    feed(&lines, |t| {
+        let (mut s, _) = Session::new("990000000000000001");
+        for t in [room, t] {
+            for n in s.hear(1, t.as_bytes()) {
+                if let Next::Say(b) = n {
+                    let mut f = Frames::default();
+                    f.add(&b);
+                    assert!(matches!(f.cut(), Ok(Some(_))) && f.cut() == Ok(None));
+                }
+            }
+        }
+        assert!([&s.voice.mic, &s.voice.ears].iter().all(|v| (0.0..=200.0).contains(&v.level)));
+        // These become part of addresses.
+        if let Some(r) = &s.room {
+            assert!(safe(r.address().strip_prefix("discord://-/channels/").unwrap(), "@/"));
+            for p in r.people.iter().filter_map(|p| p.picture()) {
+                let p = p.strip_prefix("https://cdn.discordapp.com/avatars/").and_then(|p| p.strip_suffix(".png?size=64")).unwrap();
+                assert!(safe(p, "_/") && p.matches('/').count() == 1, "{p}");
+            }
+        }
+    });
+    feed(&[r#"{"access_token":"k","token_type":"Bearer","refresh_token":"n"}"#, r#"{"error":"invalid_grant","error_description":"Invalid"}"#], |t| drop(key(t)));
+    feed(&["\u{1}\0\0\0\u{2}\0\0\0{}\u{3}\0\0\0\u{3}\0\0\0[1]"], |t| {
+        let mut f = Frames::default();
+        f.add(t.as_bytes());
+        while let Ok(Some(_)) = f.cut() {}
+    });
+}
+
+#[test]
+fn text_messages() {
+    use texts::{pretty, same, People, Text, Threads};
+    feed(
+        &[
+            r#"{"event":1,"body":"Hello","addresses":[{"address":"+33612345678"},{"address":"Bank"}],"date":1798440000000,"type":1,"thread_id":7,"read":0,"_id":3,"sub_id":1}"#,
+            r#"{"event":3,"body":"","addresses":[{"address":"0612345678"}],"date":"1798440000000","type":2,"thread_id":"7","read":1,"_id":4,"sub_id":-1,"attachments":[{"part_id":9,"mime_type":"image/png","encoded_thumbnail":"iVBORw0KGgo=","unique_identifier":"a.png"}]}"#,
+        ],
+        |t| {
+            let Ok(v) = serde_json::from_str(t) else { return };
+            let Some(x) = Text::read(&v) else { return };
+            let mut all = Threads::default();
+            let _ = (all.add(vec![x.clone()]), all.add(vec![x.clone()]));
+            all.write(x.thread, "Yes", 1_798_440_001_000);
+            let _ = (all.with(&x.who), all.get(x.thread).and_then(|t| t.last()), People::default().call_all(&x.who));
+        },
+    );
+    feed(
+        &[
+            "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=C3=89lise;;;;\r\nTEL;CELL:+33 6 12 34 56 78\r\nEND:VCARD",
+            "BEGIN:VCARD\nVERSION:3.0\nFN:Ada\\, B\nitem1.TEL;TYPE=home:01 02 03 04 05\n 06\nEND:VCARD\n",
+        ],
+        |t| {
+            let mut p = People::default();
+            p.add(t);
+            let _ = (p.call("+33612345678"), p.name("0102030405"));
+        },
+    );
+    feed(&["+33 (0)6 12 34 56 78", "0033612345678", "36180", "Bank"], |t| {
+        let _ = (pretty(t), same(t, "0612345678"), same("+33612345678", t));
+        assert!(t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) || same(t, t));
+    });
+}
+
+#[test]
 fn releases() {
     feed(
         &[
-            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/fursonek/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/fursonek/smooth/releases/assets/1","browser_download_url":"https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
+            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/fursonek/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"sheer.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/fursonek/smooth/releases/assets/1","browser_download_url":"https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
         ],
-        |t| drop(release::read(t)),
+        |t| drop(release::read(t, "fursonek/smooth")),
     );
 }
 
@@ -112,12 +321,54 @@ fn plan_limits() {
 }
 
 #[test]
+fn hooks_of_claude() {
+    use smooth_core::claude;
+    feed(
+        &[
+            r#"{"session_id":"00893aaf-19fa","transcript_path":"C:\\Users\\a\\.claude\\projects\\x\\00893aaf.jsonl","cwd":"C:\\work\\harbour","permission_mode":"default","hook_event_name":"Notification","message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}"#,
+            r#"{"session_id":"00893aaf-19fa","cwd":"/home/a/é","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which one?"}]}}"#,
+            r#"{"session_id":"00893aaf-19fa","hook_event_name":"SessionEnd","reason":"other"}"#,
+        ],
+        |t| {
+            if let Some(claude::Word::Now(s)) = claude::heard(t, 1_782_290_000) {
+                let _ = (s.name().len(), claude::Job::after(Some(&s), s.clone()), s.seen_at(Some(0), i64::MAX));
+            }
+        },
+    );
+    // Our own file, which others may have written to.
+    feed(&[r#"{"id":"00893aaf-19fa","folder":"C:\\work\\harbour","phase":"Approval","since":1782290000,"record":"C:\\a.jsonl","from":[4711,12]}"#], |t| {
+        if let Ok(s) = serde_json::from_str::<claude::Job>(t) {
+            let _ = (s.name().len(), claude::Job::after(Some(&s), s.clone()), s.seen_at(Some(i64::MAX), 0), claude::news(std::slice::from_ref(&s), std::slice::from_ref(&s)).len());
+        }
+    });
+}
+
+#[test]
 fn typed_text() {
     let today = Date::new(2026, 12, 24);
-    feed(&["Dentist at 3 pm tomorrow", "Dentysta jutro o 15:30", "Obiad w czwartek 12.00", "1h 30m"], |t| {
-        let _ = (quickadd::parse(t, today, today), quickadd::duration(t));
+    smooth_core::i18n::set_typed(&["pl-PL".into(), "fr-FR".into()]);
+    let when = [
+        "Loyer le 5 de chaque mois à 9h",
+        "Sport les lundis et jeudis soir",
+        "Call Sam in 2 hours 15 minutes",
+        "Poubelles un mardi sur deux",
+        "Dentiste lundi 28/12/2026 14h30",
+        "Rappelle-moi d'y aller dans 1h30",
+    ];
+    feed(&[&["Dentist at 3 pm tomorrow", "Dentysta jutro o 15:30", "Obiad w czwartek 12.00", "1h 30m"][..], &when].concat(), |t| {
+        let _ = (quickadd::parse(t, today.at(600), today), quickadd::parse_todo(t, today.at(600), today), quickadd::duration(t), quickadd::reminder(t));
+    });
+    feed(&["timer 25 min", "minuteur 1h 30", "10分タイマー", "note: the code of the door", "Note l'heure"], |t| {
+        let _ = (quickadd::timer(t), quickadd::jot(t).map(|j| (j.0.len(), j.1)));
     });
     feed(&["2*(3+4)^2/sqrt(2)", "15% of 80", "-2^-3^2", "1,234.5+1,00,000"], |t| drop((calc::eval(t, false).map(calc::show), calc::eval(t, true))));
+    feed(&["5'7\" in cm", "3 h 20 en minutes", "72 °F", "30 mpg in l/100 km", "1,234.5 Go to To", "5マイルをkmに"], |t| {
+        for (comma, american) in [(false, false), (true, true)] {
+            if let Some(a) = convert::read(t, comma, american) {
+                assert!(!a.shown.is_empty() && !a.number.contains("NaN"), "{t}");
+            }
+        }
+    });
     feed(&["Your code is 482 913", "Kod: 4829-13, ważny 5 minut", "G-482913 is your verification code"], |t| drop(codes::find(t)));
     feed(&["yt lo fi", "github.com/x?a=b", "wiki Łódź"], |t| {
         let _ = (search::score(t, "Visual Studio Code"), search::score("code", t), search::shortcut(t), search::as_url(t), search::encode(t));
@@ -125,7 +376,51 @@ fn typed_text() {
     let text = toml_of(&config::Config::default());
     feed(&[&text], |t| {
         let c = config::Config::parse(t);
-        assert!(c.bar.order.contains(&config::Island::Apps) && (0.3..=0.95).contains(&c.look.tint));
+        assert!(c.bar.order.contains(&config::Island::Apps) && (config::Look::TINT_MIN..=1.0).contains(&c.look.tint));
+    });
+}
+
+#[test]
+fn what_programs_say_about_themselves() {
+    // How they want to be removed.
+    feed(&[r#""C:\Program Files\Ada\unins000.exe" /SILENT /LOG="a b""#, r"C:\Program Files\Ada\remove me.exe -x", r"MsiExec.exe /I{0A1B-2C}", "rundll32 a.dll,B"], |t| {
+        for there in [true, false] {
+            let (program, rest) = removal::split(t, |_| there);
+            assert!(program.len() + rest.len() <= t.len(), "{t:?}");
+        }
+        let _ = removal::msi(t);
+    });
+    // The titles of their windows.
+    let recent = [("harbour.docx".to_string(), r"C:\Docs\harbour.docx".to_string())];
+    feed(&["harbour.docx - Word", "*notes – Editor", "New tab - Browser (InPrivate)", r"C:\Docs - Explorer"], |t| {
+        let _ = (desk::document(t, &recent), desk::folder(t, &recent), desk::private(t), desk::browser(t).is_some(), desk::starts_again(t));
+        let _ = tasks::match_app(t, t, &[(t, t), ("Ada", r"C:\a.exe")]);
+        let _ = tasks::media_owner(t, [(t, "x", t)].into_iter());
+    });
+    // What is copied, and the first line of a note, which becomes the name of a file.
+    feed(&["Courses\n- [x] lait\n- [ ] pain", "#ff8800", "https://a.test/b?c=d", "abcd efgh ijkl mnop", "../con.txt"], |t| {
+        let _ = (stash::secret(t), stash::is_picture(t), pad::lines(t).len());
+        let n = memo::name(t);
+        assert!(!n.contains(['/', '\\', ':', '"', '|', '*', '?', '<', '>', '\n']) && !n.ends_with(['.', ' ']), "{t:?} is called {n:?}");
+        let _ = (texts::pretty(t), texts::same(t, "+33612345678"));
+    });
+}
+
+#[test]
+fn shortcuts() {
+    use keys::{Chord, Does};
+    feed(&["alt+space", "Win + Ctrl + Alt + Shift + F12", "num5", "key-226", "win"], |t| {
+        if let Some(c) = Chord::parse(t) {
+            // However it was typed, what was understood is written down in a way that is understood again.
+            assert_eq!(Chord::parse(&c.write()), Some(c), "{t:?}");
+        }
+    });
+    let mut c = config::Config::default();
+    c.keys.own.extend([("start", "alt+space"), ("mail", ""), ("app", "ctrl+alt+1")].map(|(d, k)| (d.into(), k.into())));
+    feed(&[&toml_of(&c)], |t| {
+        let c = config::Config::parse(t);
+        assert!(Does::ALL.iter().all(|d| c.chords(*d).iter().all(|k| k.key != 0 || *k == Chord::WIN)));
+        let _ = (c.win_alone(), Does::ALL.map(|d| c.may_have(d, Chord::WIN)));
     });
 }
 
@@ -142,7 +437,7 @@ fn text_fields() {
     use edit::{Move, TextBox};
     let mut d = Dice(7);
     let mut t = TextBox::new("zażółć 😀 gęślą\u{301} jaźń");
-    for _ in 0..20_000 {
+    for _ in 0..20_000 * more() {
         let m = [Move::Left, Move::Right, Move::WordLeft, Move::WordRight, Move::Start, Move::End][d.roll(6)];
         match d.roll(6) {
             0 => t.insert(["a", "", "😀\u{301}", "x y\nz", "ż"][d.roll(5)]),

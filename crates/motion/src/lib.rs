@@ -49,10 +49,18 @@ impl Spring {
         (target + c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
     }
 
-    /// Time until the envelope is within `eps` of the travelled distance.
+    /// Time after which it stays within `eps` of what it has to go, however fast it was to begin with: of the distance, and of
+    /// the way it would swing without one.
     pub fn settle(&self, eps: f32) -> f32 {
-        let decay = if self.zeta <= 1.0 { self.zeta * self.omega } else { self.omega * (self.zeta - (self.zeta * self.zeta - 1.0).sqrt()) };
-        -eps.ln() / decay
+        let (w, z) = (self.omega, self.zeta);
+        if (z - 1.0).abs() < 1e-3 {
+            // (1 + x)·e⁻ˣ = eps. It creeps up to its target for longer than e⁻ˣ alone would.
+            let x = (0..8).fold(-eps.ln(), |x, _| ((1.0 + x) / eps).ln());
+            return x / w;
+        }
+        let q = (z * z - 1.0).abs().sqrt();
+        let (most, decay) = if z < 1.0 { ((1.0 + 1.0 / (q * q)).sqrt(), z) } else { (1.0 + 1.0 / q, z - q) };
+        (most / eps).ln() / (decay * w)
     }
 
     pub fn overshoot(&self) -> f32 {
@@ -82,6 +90,10 @@ impl Animated {
     }
     pub fn target(&self) -> f32 {
         self.target
+    }
+    /// Where it set out.
+    pub fn from(&self) -> f32 {
+        self.from
     }
     pub fn at(&self, now: Instant) -> (f32, f32) {
         if self.instant {
@@ -183,6 +195,10 @@ impl Motion {
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
     }
+    /// Windows on their way to another place. They never go too far, or two of them would lie on each other for a moment.
+    pub fn glide(&self) -> Option<Spring> {
+        self.spring(15.0, 1.0)
+    }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
     }
@@ -191,6 +207,10 @@ impl Motion {
     }
     pub fn popover(&self) -> Duration {
         self.time(140.0)
+    }
+    /// What floats going back into the button it came from.
+    pub fn fold(&self) -> Duration {
+        self.time(210.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
@@ -289,6 +309,72 @@ mod tests {
         a.go(mid, 20.0, Some(Spring::new(19.0, 1.0)));
         let (x2, v2) = a.at(mid);
         assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < 1e-2 && v > 0.0);
+    }
+
+    /// Whatever is opened, closed and turned round in the middle of it, in every style and at every speed: nothing jumps, nothing
+    /// changes its speed all of a sudden, nothing goes further than it should, and in the end it is exactly there.
+    #[test]
+    fn however_often_it_is_interrupted() {
+        let mut lot = 0x2545_F491_4F6C_DD1Du64;
+        let mut any = |from: f32, to: f32| {
+            lot ^= lot << 13;
+            lot ^= lot >> 7;
+            lot ^= lot << 17;
+            from + (to - from) * ((lot >> 40) as f32 / (1u64 << 24) as f32)
+        };
+        for i in 0..1500 {
+            let m = Motion { style: [Style::Springy, Style::Calm][i % 2], speed: [Speed::Relaxed, Speed::Normal, Speed::Snappy][i % 3], reduced: false };
+            let springs = [m.panel(), m.retreat(), m.follow(), m.glide(), m.emerge(any(0.0, 1.0)), m.sink(), m.bounce(), m.swing(), m.feedback()].map(Option::unwrap);
+            // Pixels, or a part between 0 and 1.
+            let size = if i % 5 == 0 { 1.0 } else { any(10.0, 2000.0) };
+            let (mut now, mut a) = (Instant::now(), Animated::new(any(-size, size)));
+            let (mut furthest, mut fastest) = (size, 0f32);
+            for turn in 0..1 + i % 7 {
+                let spring = springs[any(0.0, 8.99) as usize];
+                let (x, v) = a.at(now);
+                a.go(now, any(-size, size), Some(spring));
+                let (x2, v2) = a.at(now);
+                assert!((x - x2).abs() <= size * 1e-4 && (v - v2).abs() <= size * 0.02, "{i}.{turn}: {x} {v} becomes {x2} {v2}");
+                // As far as it could swing from here, and as fast as it could get.
+                let sway = (x - a.target()).abs() + v.abs() / spring.omega;
+                furthest = furthest.max(a.target().abs() + sway * 1.5);
+                fastest = fastest.max(sway * spring.omega * 2.0);
+                let calm = v == 0.0 && spring.zeta >= 1.0;
+                let mut last = x;
+                for _ in 0..any(1.0, 300.0) as u32 {
+                    now += Duration::from_millis(2);
+                    let (x, v) = a.at(now);
+                    assert!((x - last).abs() <= fastest * 0.002 + sway * 0.0006, "{i}.{turn}: from {last} to {x} at once");
+                    assert!(x.abs() <= furthest && v.is_finite(), "{i}.{turn}: {x} is out of bounds");
+                    assert!(!calm || (x - a.target()) * (last - a.target()) >= -sway * 1e-4, "{i}.{turn}: it went too far");
+                    last = x;
+                }
+            }
+            let (left, mut last) = (a.left(now, 0.0), a.value(now));
+            while !a.settled(now) {
+                now += Duration::from_millis(1);
+                let x = a.value(now);
+                assert!((x - last).abs() <= fastest * 0.001 + size * 0.002, "{i}: the last step from {last} to {x}");
+                last = x;
+            }
+            assert!(a.at(now) == (a.target(), 0.0), "{i}: it is not there");
+            assert!(left < Duration::from_secs(4), "{i}: it takes {left:?}");
+        }
+    }
+
+    #[test]
+    fn it_ends_where_nobody_sees_it() {
+        for z in [0.3, 0.42, 0.78, 0.95, 0.9985, 1.0, 1.05, 1.6] {
+            let s = Spring::new(19.0, z);
+            for (d, v) in [(1000f32, 0f32), (0.0, 20_000.0), (700.0, 9000.0), (700.0, -9000.0)] {
+                let end = s.settle(0.0005);
+                let most = d + v.abs() / s.omega;
+                for ms in 0..400 {
+                    let x = s.sample(d, v, 0.0, end + ms as f32 / 1000.0).0;
+                    assert!(x.abs() <= most * 0.00051, "{z}: {x} is left of {d} and {v}");
+                }
+            }
+        }
     }
 
     #[test]

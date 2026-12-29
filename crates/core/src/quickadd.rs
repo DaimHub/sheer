@@ -1,7 +1,10 @@
 //! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" → a title, a day and maybe a time. The words come from the files of the
 //! languages, see `Words`.
 use crate::date::Date;
+use crate::every::{self, Every, Round};
 use crate::i18n::{locales, words, Locale, Words};
+
+mod when;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -9,6 +12,11 @@ pub struct Entry {
     pub day: Date,
     /// Minutes after midnight. `None` means a thing to do, not an appointment.
     pub minutes: Option<i64>,
+    pub every: Option<Every>,
+    /// By the clock, on the days that `every` says.
+    pub round: Option<Round>,
+    /// The text says which day.
+    pub named: bool,
 }
 
 type Say<'a> = &'a [&'static Words];
@@ -186,24 +194,73 @@ fn apart(w: &'static Words, part: &str) -> String {
     out + rest
 }
 
-/// `page` is the day that is meant when the text names none.
-pub fn parse(text: &str, today: Date, page: Date) -> Option<Entry> {
-    read(&words(), text, today, page)
+/// A word as it is compared: small, without what ends a sentence.
+fn plain(t: &str) -> String {
+    let t = t.trim_matches([',', ';']).to_lowercase().replace('’', "'");
+    match t.strip_suffix('.') {
+        Some(s) if s.ends_with(char::is_alphabetic) && !s.contains('.') => s.into(),
+        _ => t,
+    }
 }
-fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
+/// A length and not a time: "2h de vélo". Without "à" in front "2h" is not in the middle of the night either.
+fn lasts(say: Say, low: &[String], at: usize, words: usize) -> bool {
+    let of: Vec<&str> = say.iter().flat_map(|w| &w.when.lasts).copied().collect();
+    if of.is_empty() || low[at].contains([':', '.']) || ends_with(say, |w| &w.at, &low[..at]) > 0 {
+        return false;
+    }
+    let behind = low.get(at + words).is_some_and(|w| of.iter().any(|p| w == p || p.ends_with('\'') && w.starts_with(p)));
+    let half = (at..at + words).any(|i| phrase(say, |w| &w.am, low, i).or(phrase(say, |w| &w.pm, low, i)).is_some());
+    let first = low[at].split(when::DASHES).next().unwrap_or_default();
+    behind || !half && Time::read(say, first).is_some_and(|t| t.pm.is_none() && (1..5).contains(&t.h))
+}
+/// "Call Sam", and not on Saturday.
+fn means_name(say: Say, toks: &[&str], low: &[String], at: usize) -> bool {
+    let time = || time_at(say, low, at + 1).is_some();
+    has(say, |w| &w.when.names, &low[at]) && (at > 0 && toks[at].starts_with(char::is_uppercase) || !time())
+}
+
+/// `page` is the day that is meant when the text names none.
+pub fn parse(text: &str, now: i64, page: Date) -> Option<Entry> {
+    read(&words(), text, now, page, false)
+}
+/// The same for something to be reminded of, which can also come again by the clock.
+pub fn parse_todo(text: &str, now: i64, page: Date) -> Option<Entry> {
+    read(&words(), text, now, page, true)
+}
+fn read(say: Say, text: &str, now: i64, page: Date, clock: bool) -> Option<Entry> {
+    let today = Date::of(now);
     let mut text = text.to_string();
     if let Some(w) = say.iter().find(|w| w.no_spaces) {
         text = narrow(&text).split_whitespace().map(|p| apart(w, p) + " ").collect();
     }
     let toks: Vec<&str> = text.split_whitespace().collect();
-    let low: Vec<String> = toks.iter().map(|t| t.trim_matches([',', ';']).to_lowercase()).collect();
+    let low: Vec<String> = toks.iter().map(|t| plain(t)).collect();
     let mut day = None;
     let mut minutes = None;
+    let mut part = None;
+    let mut often = None;
+    let mut round = None;
+    // From when to when, and the words that say it.
+    let mut hours: Option<(i64, i64, std::ops::Range<usize>)> = None;
     // The places of the words that make the title.
     let mut words: Vec<usize> = Vec::new();
-    let drop_joiner = |words: &mut Vec<usize>| {
-        let last: Vec<String> = words.iter().map(|i| low[*i].clone()).collect();
-        words.truncate(words.len() - ends_with(say, |w| &w.joiners, &last));
+    // "for the 5th" goes, but "Log on at 5pm" is about logging on.
+    let drop_joiner = |words: &mut Vec<usize>, date: bool| {
+        let mut last: Vec<String> = words.iter().map(|i| low[*i].clone()).collect();
+        // The longest one, and of those the first. Which list it is from.
+        let mut cut = |of: &[Of]| {
+            let (n, i) = of.iter().enumerate().map(|(i, of)| (ends_with(say, *of, &last), i)).max_by_key(|(n, i)| (*n, of.len() - i))?;
+            last.truncate(last.len() - n);
+            (n > 0).then_some(i)
+        };
+        let all: [Of; 4] = [|w| &w.when.article, |w| &w.when.of, |w| &w.joiners, |w| &w.when.lead];
+        match cut(if date { &all } else { &all[2..] }).map(|i| if date { i } else { i + 2 }) {
+            Some(0) => cut(&all[2..]),
+            Some(1 | 2) => cut(&all[3..]),
+            Some(_) => cut(&[|w| &w.at]),
+            None => None,
+        };
+        words.truncate(last.len());
     };
     // "12.50" may be a price. It is a time next to a day or after "at", so until then it stays a word: its place, and the time.
     let mut maybe: Option<(usize, i64)> = None;
@@ -211,8 +268,28 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
     let mut i = 0;
     while i < toks.len() {
         let beside_day = std::mem::take(&mut after_day);
+        // From then to then: the title keeps all of it, since only the beginning is remembered elsewhere.
+        if let Some((m, end, n)) = when::times(say, &low, i).filter(|_| minutes.is_none()) {
+            minutes = (!lasts(say, &low, i, n)).then_some(m);
+            let word = i > 0 && has(say, |w| &w.when.from, &low[i - 1]);
+            hours = (end > m).then_some((m, end, i - word as usize..i + n));
+            words.extend(i..i + n);
+            i += n;
+            continue;
+        }
+        if let Some((d, n)) = when::days(say, &low, i, today).filter(|_| day.is_none() && !means_name(say, &toks, &low, i)) {
+            day = Some(d);
+            words.extend(i..i + n);
+            i += n;
+            continue;
+        }
         if minutes.is_none() {
             if let Some((m, n, dotted)) = time_at(say, &low, i) {
+                if lasts(say, &low, i, n) {
+                    words.extend(i..i + n);
+                    i += n;
+                    continue;
+                }
                 if dotted && !beside_day && ends_with(say, |w| &w.at, &low[..i]) == 0 {
                     maybe = Some((words.len(), m));
                     words.push(i);
@@ -220,29 +297,77 @@ fn read(say: Say, text: &str, today: Date, page: Date) -> Option<Entry> {
                     continue;
                 }
                 minutes = Some(m);
-                drop_joiner(&mut words);
+                drop_joiner(&mut words, false);
                 i += n;
                 continue;
             }
         }
-        if day.is_none() {
-            if let Some((d, n)) = day_at(say, &low, i, today) {
-                day = Some(d);
+        if let Some((s, n)) = when::at(say, &low, i, now, beside_day) {
+            let known = s.day.is_some() && day.is_some() || s.minutes.is_some() && minutes.is_some() || s.part.is_some() && part.is_some() || s.every.is_some() && often.is_some();
+            if let Some(m) = s.round.filter(|_| clock && round.is_none()) {
+                round = Some(m);
+                drop_joiner(&mut words, true);
+            } else if known || s == Default::default() || s.round.is_some() {
+                words.extend(i..i + n);
+            } else {
+                (day, minutes, part, often) = (day.or(s.day), minutes.or(s.minutes), part.or(s.part), often.or(s.every));
+                after_day = s.part.is_none() && s.minutes.is_none();
+                drop_joiner(&mut words, true);
+            }
+            i += n;
+            continue;
+        }
+        if day.is_none() && !means_name(say, &toks, &low, i) {
+            // "the meeting on Monday" for tomorrow
+            let other = |i: usize| (i..low.len()).any(|i| day_at(say, &low, i, today).is_some() || when::at(say, &low, i, now, false).is_some_and(|x| x.0.day.is_some()));
+            if let Some((d, n)) = day_at(say, &low, i, today).filter(|(_, n)| !when::told(say, &low[..i]) || !other(i + n)) {
+                // "lundi en huit"
+                let later = when::later(say, &low, i + n);
+                day = Some(d.add(later.map_or(0, |l| l.0)));
                 after_day = true;
                 if let Some((_, m)) = maybe.filter(|m| minutes.is_none() && m.0 + 1 == words.len()) {
                     minutes = Some(m);
                     words.pop();
                 }
-                drop_joiner(&mut words);
-                i += n;
+                drop_joiner(&mut words, false);
+                i += n + later.map(|l| l.1).or_else(|| phrase(say, |w| &w.when.coming, &low, i + n)).unwrap_or(0);
                 continue;
             }
         }
         words.push(i);
         i += 1;
     }
-    let title = words.iter().map(|i| toks[*i]).collect::<Vec<_>>().join(" ").trim_matches([',', ' ']).to_string();
-    (!title.is_empty()).then_some(Entry { title, day: day.unwrap_or(page), minutes })
+    if let Some((_, _, all)) = hours.as_ref().filter(|_| round.is_some()) {
+        words.retain(|i| !all.contains(i));
+    }
+    let title = words.iter().map(|i| toks[*i]).collect::<Vec<_>>().join(" ").trim_matches([',', ' ', ':', '-', '–']).to_string();
+    // "Tomorrow evening at 8" is not in the morning.
+    let minutes = match (minutes, part) {
+        (Some(m), Some(p)) if p >= NOON && (60..if p == NOON { NOON / 2 } else { NOON }).contains(&m) => Some(m + NOON),
+        _ => minutes.or(part),
+    };
+    let days = often.map_or(0, |o| o.2);
+    let named = day.is_some() || days != 0;
+    let day = if days != 0 { every::first(days, day.unwrap_or(page)) } else { day.unwrap_or(page) };
+    let round = round.map(|n| Round { n: n as u16, hours: hours.map(|h| (h.0, h.1)) });
+    (!title.is_empty()).then_some(Entry { title, day, minutes, every: often.map(|(n, unit, days)| Every::new(n, unit, days, day)), round, named })
+}
+const NOON: i64 = 720;
+/// "Remind me to call Sam": what is behind the words that ask for it.
+pub fn reminder(text: &str) -> Option<&str> {
+    asked(text, |w| &w.when.remind).map(|r| r.0)
+}
+/// "Note: the code of the door is on the shelf", and whether a colon makes sure that it is meant.
+pub fn jot(text: &str) -> Option<(&str, bool)> {
+    asked(text, |w| &w.when.jot)
+}
+fn asked(text: &str, of: impl Fn(&'static Words) -> &'static [&'static str]) -> Option<(&str, bool)> {
+    let text = text.trim();
+    let low = text.to_lowercase().replace('’', "'");
+    let ask = words().into_iter().flat_map(of).filter(|p| low.strip_prefix(**p).is_some_and(|r| p.ends_with('\'') || r.starts_with([' ', ':']))).map(|p| p.chars().count()).max()?;
+    let rest = text[text.char_indices().nth(ask)?.0..].trim_start();
+    let sure = rest.starts_with(':');
+    Some((rest.trim_start_matches(':').trim(), sure)).filter(|r| !r.0.is_empty())
 }
 
 /// The wide letters and signs of a Chinese or Japanese keyboard as ordinary ones.
@@ -336,7 +461,7 @@ mod tests {
     #[test]
     fn understands() {
         let t = Date::new(2026, 12, 24); // Thursday
-        let p = |s: &str| read(&some(), s, t, t).map(|e| (e.title, e.day, e.minutes));
+        let p = |s: &str| read(&some(), s, t.at(600), t, true).map(|e| (e.title, e.day, e.minutes));
         assert_eq!(p("Dentist 3pm"), Some(("Dentist".into(), t, Some(900))));
         assert_eq!(p("Dentist at 3 pm tomorrow"), Some(("Dentist".into(), t.add(1), Some(900))));
         assert_eq!(p("Dentist at 3 pm, room 5"), Some(("Dentist room 5".into(), t, Some(900))), "as with \"3pm,\"");
@@ -357,7 +482,7 @@ mod tests {
     #[test]
     fn a_price_is_not_a_time() {
         let t = Date::new(2026, 12, 24); // Thursday
-        let p = |s: &str| read(&some(), s, t, t).map(|e| (e.title, e.day, e.minutes)).unwrap();
+        let p = |s: &str| read(&some(), s, t.at(600), t, true).map(|e| (e.title, e.day, e.minutes)).unwrap();
         assert_eq!(p("Pay 12.50"), ("Pay 12.50".into(), t, None));
         assert_eq!(p("Pay 12.50 on Friday"), ("Pay 12.50".into(), t.add(1), None));
         assert_eq!(p("Pay 12.50 at 15:00"), ("Pay 12.50".into(), t, Some(900)));
@@ -373,7 +498,7 @@ mod tests {
     #[test]
     fn short_day_names_only_where_a_day_is_meant() {
         let t = Date::new(2026, 12, 24); // Thursday
-        let p = |s: &str| read(&some(), s, t, t).map(|e| (e.title, e.day, e.minutes));
+        let p = |s: &str| read(&some(), s, t.at(600), t, true).map(|e| (e.title, e.day, e.minutes));
         // After a joiner.
         assert_eq!(p("Call Sam on fri"), Some(("Call Sam".into(), t.add(1), None)));
         assert_eq!(p("Kino w pt"), Some(("Kino".into(), t.add(1), None)));
@@ -446,7 +571,7 @@ mod tests {
             ("ja", "今日中に返事", "今日中に返事", 0, None),
         ];
         let wrong = all.iter().filter_map(|(code, text, title, ahead, time)| {
-            let e = read(&say(&["en", code]), text, t, t)?;
+            let e = read(&say(&["en", code]), text, t.at(600), t, true)?;
             let got = (e.title.as_str(), e.day.days() - t.days(), e.minutes);
             (got != (*title, *ahead, *time)).then(|| format!("{code}: {text} -> {got:?}"))
         });
@@ -455,7 +580,7 @@ mod tests {
     #[test]
     fn a_page_of_another_day() {
         let (t, page) = (Date::new(2026, 12, 24), Date::new(2026, 12, 30));
-        let p = |s: &str| read(&some(), s, t, page).map(|e| (e.title, e.day));
+        let p = |s: &str| read(&some(), s, t.at(600), page, true).map(|e| (e.title, e.day));
         assert_eq!(p("Lunch 13:00"), Some(("Lunch".into(), page)), "no day is named");
         assert_eq!(p("Lunch today 13:00"), Some(("Lunch".into(), t)));
         assert_eq!(p("Obiad dzisiaj"), Some(("Obiad".into(), t)));

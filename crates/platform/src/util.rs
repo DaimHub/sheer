@@ -1,10 +1,14 @@
 //! Small helpers shared by the other modules.
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
@@ -35,9 +39,9 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
-/// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\Sheer`, or `SHEER_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("SMOOTH_HOME") {
+    if let Some(p) = std::env::var_os("SHEER_HOME") {
         return p.into();
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -135,11 +139,6 @@ pub fn short_path(p: &std::path::Path) -> String {
     }
 }
 
-/// Whether decimals are written with a comma, as the region settings of Windows have it.
-pub fn decimal_comma() -> bool {
-    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
-}
-
 /// Choices the user made in Windows that the shell follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemLook {
@@ -147,6 +146,8 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
+    /// Whether decimals are written with a comma, as the region settings have it.
+    pub comma: bool,
     /// The language Windows is in, one of `i18n::locales`.
     pub language: &'static str,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
@@ -167,17 +168,25 @@ pub fn typed_languages() -> Vec<String> {
     let n = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(Some(&mut all)) };
     all.iter().take(n.max(0) as usize).map(|k| language_name(k.0 as usize as u16)).collect()
 }
+/// That of a new Windows in English.
+impl Default for SystemLook {
+    fn default() -> SystemLook {
+        SystemLook { dark: true, transparency: true, animations: true, h24: true, comma: false, language: "en", accent: None }
+    }
+}
+
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     unsafe {
         let mut anim = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
-        let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
+        let region = |name| reg_text(HKEY_CURRENT_USER, r"Control Panel\International", name);
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
-            h24,
+            h24: region("sShortTime").is_none_or(|f| f.contains('H')),
+            comma: region("sDecimal").is_some_and(|d| d == ","),
             language: smooth_core::i18n::detect(&ui_language()),
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
@@ -195,6 +204,10 @@ pub struct Monitor {
     pub h: i32,
     pub scale: f32,
     pub primary: bool,
+}
+/// All screens together: left, top, width, height.
+pub fn desktop() -> [i32; 4] {
+    unsafe { [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| GetSystemMetrics(m)) }
 }
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -238,6 +251,10 @@ pub fn cursor() -> (i32, i32) {
 pub fn pressed(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) != 0 }
 }
+/// The one a window is on, or most of it.
+pub fn monitor_of(h: isize) -> isize {
+    unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST).0 as isize }
+}
 pub fn monitor_at(x: i32, y: i32) -> isize {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize }
 }
@@ -252,6 +269,11 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
+}
+/// Open a folder in a window of its own, even where Explorer would rather add a tab to one that is open.
+pub fn open_beside(folder: &str) -> bool {
+    let new = unsafe { ShellExecuteW(None, w!("opennewwindow"), &HSTRING::from(folder), None, None, SW_SHOWNORMAL) };
+    new.0 as isize > 32 || open(folder)
 }
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
@@ -286,6 +308,119 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// The same for something that is needed as long as the program runs. If it goes wrong it begins anew, at first at once and then
+/// ever later. When it ends by itself it is over.
+pub fn always(name: &str, mut f: impl FnMut() + Send + 'static) {
+    thread(name, move || {
+        let mut falls = 0;
+        loop {
+            let began = Instant::now();
+            // What it leaves behind is no worse than after an error. `crash.txt` has the reason.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut f)).is_ok() {
+                return;
+            }
+            falls = if began.elapsed() > Duration::from_secs(900) { 0 } else { falls + 1 };
+            std::thread::sleep(Duration::from_millis(100 << falls.min(13)));
+        }
+    });
+}
+/// Whoever ends all programs of this name does not get this one: it still has something to do, and leaves by itself. Windows, and
+/// who has been given the rights for that, can end it all the same.
+pub fn stays() -> bool {
+    // Read from left to right: the system may do anything, others anything but that, if they are the user or administrators.
+    let who = h!("D:(A;;0x1fffff;;;SY)(D;;0x1;;;WD)(A;;0x1fffff;;;BA)(A;;0x1fffff;;;S-1-3-4)");
+    unsafe {
+        let mut rule = PSECURITY_DESCRIPTOR::default();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(who, SDDL_REVISION_1, &mut rule, None).is_err() {
+            return false;
+        }
+        let done = SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, rule).is_ok();
+        LocalFree(Some(HLOCAL(rule.0)));
+        done
+    }
+}
+
+/// Right after signing in, not every service of Windows is there yet. Ask again, less and less often, for about two minutes.
+pub(crate) fn patiently<T>(f: impl Fn() -> Result<T>) -> Option<T> {
+    [0, 1, 2, 4, 8, 15, 30, 60].into_iter().find_map(|s| {
+        std::thread::sleep(std::time::Duration::from_secs(s));
+        f().ok()
+    })
+}
+
+/// An event of Windows, for as long as somebody has it.
+pub struct Bell(isize);
+impl Bell {
+    pub fn new() -> Option<Bell> {
+        unsafe { CreateEventW(None, false, false, None) }.ok().map(|h| Bell(h.0 as isize))
+    }
+    pub fn handle(&self) -> HANDLE {
+        HANDLE(self.0 as _)
+    }
+    pub fn ring(&self) {
+        let _ = unsafe { SetEvent(self.handle()) };
+    }
+    /// Whether it rings within so many milliseconds.
+    pub fn wait(&self, ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.handle(), ms) == WAIT_OBJECT_0 }
+    }
+}
+impl Drop for Bell {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.handle()) };
+    }
+}
+
+/// Which of the programs with these file names is running, whoever started it.
+pub fn running(names: &[&str]) -> Option<usize> {
+    process(names).map(|p| p.0)
+}
+/// The same, and its number.
+pub fn process(names: &[&str]) -> Option<(usize, u32)> {
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        let mut found = None;
+        while more && found.is_none() {
+            let file = text(&e.szExeFile);
+            found = names.iter().position(|n| n.eq_ignore_ascii_case(&file)).map(|i| (i, e.th32ProcessID));
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+        found
+    }
+}
+
+/// Which process has started which. The one above may be over by now, and its number may be somebody else's.
+pub fn parents() -> HashMap<u32, u32> {
+    let mut out = HashMap::new();
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            out.insert(e.th32ProcessID, e.th32ParentProcessID);
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+
+/// The programs this one was called by, the nearest one first. Left out are the shells that only passed the call on, and the desktop
+/// everything begins with.
+pub fn callers() -> Vec<u32> {
+    let up = parents();
+    let mut all: Vec<u32> = vec![];
+    while let Some(p) = up.get(all.last().unwrap_or(&std::process::id())).copied().filter(|p| *p != 0 && !all.contains(p) && all.len() < 16) {
+        all.push(p);
+    }
+    let is = |p: &u32, names: &[&str]| process_path(*p).is_some_and(|f| names.contains(&file_stem(&f).to_lowercase().as_str()));
+    let own = |p: &u32| !is(p, &["bash", "sh", "cmd", "powershell", "pwsh", "conhost"]);
+    all.into_iter().skip_while(|p| !own(p)).take_while(|p| !is(p, &["explorer"])).collect()
+}
+
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -298,10 +433,18 @@ pub fn process_path(pid: u32) -> Option<String> {
 }
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
+    digest(b).into_iter().flatten().map(|b| format!("{b:02x}")).collect()
+}
+pub fn digest(b: &[u8]) -> Option<[u8; 32]> {
     use windows::Win32::Security::Cryptography::*;
     let mut sum = [0u8; 32];
-    let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
-    sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok().then_some(sum)
+}
+/// Bytes that nobody can guess.
+pub fn random() -> Option<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut b = [0u8; 32];
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(b)
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -389,9 +532,37 @@ pub fn give_back() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn it_stays() {
+        use super::*;
+        let open = |how| unsafe { OpenProcess(how, false, GetCurrentProcessId()).map(|p| CloseHandle(p)).is_ok() };
+        assert!(open(PROCESS_TERMINATE));
+        assert!(stays());
+        assert!(!open(PROCESS_TERMINATE), "it can be ended like any other");
+        assert!(open(PROCESS_SYNCHRONIZE) && open(PROCESS_QUERY_LIMITED_INFORMATION), "it can be waited for");
+    }
+    #[test]
+    fn what_is_always_needed_begins_anew() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut turn = 0;
+        super::always("falls", move || {
+            turn += 1;
+            tx.send(turn).unwrap();
+            assert!(turn > 2, "this one is meant to fall");
+        });
+        // The third time it ends by itself, and there is no fourth.
+        assert_eq!(rx.iter().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+    #[test]
     fn knows_the_language_of_windows() {
         let name = super::ui_language();
         assert!(name.len() >= 2 && name.is_ascii(), "{name}");
+    }
+    #[test]
+    fn finds_running_programs() {
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy().to_uppercase();
+        assert_eq!(super::running(&["no such program.exe", &own]), Some(1));
+        assert_eq!(super::running(&["no such program.exe"]), None);
     }
     #[test]
     fn sums() {

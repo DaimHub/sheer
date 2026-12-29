@@ -1,6 +1,6 @@
 //! Where the islands go: side by side, the whole row in the middle of the screen.
 
-use crate::{rect, Rect};
+use crate::{rect, Between, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Item<K> {
@@ -27,28 +27,28 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
-/// One island of a row takes a different width and the others make room for it. `hold` says which
-/// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
-pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
-    let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
-    let (old, last) = (row[at], (width - margin - w).max(margin));
-    let new = Placed { x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w, ..old };
-    let mut out = vec![new];
-    let mut x = new.x;
-    for p in row[..at].iter().rev() {
-        x -= gap + p.w;
-        if x < margin {
-            break;
-        }
-        out.insert(0, Placed { x, ..*p });
+/// One island of a row takes a different width and the others make room for it. `row` is how they stood before, `items` how
+/// wide they are now. `hold` says which point of the one that grows stays where it was: 0 is the left edge, 1 the right one.
+/// When one side has too little room for all, the whole row moves over. Only when the screen has none, the outermost are left
+/// out. `from` and `to`: the part of the screen they may use.
+pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], items: &[Item<K>], who: K, hold: f32, (from, to): (f32, f32), gap: f32) -> Vec<Placed<K>> {
+    let place = |v: &[Item<K>]| v.iter().position(|i| i.kind == who);
+    let long = |v: &[Item<K>]| v.iter().map(|i| i.w + gap).sum::<f32>();
+    let mut v = items.to_vec();
+    let Some(mut at) = place(&v) else { return row.to_vec() };
+    while v.len() > 1 && long(&v) - gap > to - from {
+        let first = at > v.len() - 1 - at;
+        v.remove(if first { 0 } else { v.len() - 1 });
+        at -= usize::from(first);
     }
-    let mut x = new.x + new.w + gap;
-    for p in &row[at + 1..] {
-        if x + p.w > width - margin {
-            break;
-        }
-        out.push(Placed { x, ..*p });
-        x += p.w + gap;
+    let w = v[at].w;
+    let x = row.iter().find(|p| p.kind == who).map_or((from + to - w) / 2.0, |old| old.x + (old.w - w) * hold);
+    let (left, right) = (from + long(&v[..at]), to - w - long(&v[at + 1..]));
+    let mut x = x.round().min(right).max(left) - long(&v[..at]);
+    let mut out = Vec::with_capacity(v.len());
+    for i in &v {
+        out.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w + gap;
     }
     out
 }
@@ -87,7 +87,7 @@ pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
 /// edges of `work`, and no larger than that.
 pub fn land(size: (f32, f32), at: (f32, f32), work: Rect) -> Rect {
     let (w, h) = (size.0.min(work.w), size.1.min(work.h));
-    let within = |v: f32, a: f32, b: f32| v.clamp(a, b.max(a)).round();
+    let within = |v: f32, a: f32, b: f32| v.between(a, b).round();
     rect(within(at.0 - w / 2.0, work.x, work.right() - w), within(at.1 - h / 2.0, work.y, work.bottom() - h), w, h)
 }
 
@@ -97,7 +97,7 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
     let (mw, mh) = (w.max(0), h.max(0));
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for &(l, t, r, b, _) in boxes {
-        let (l, t, r, b) = (l.clamp(0, mw), t.clamp(0, mh), r.clamp(0, mw), b.clamp(0, mh));
+        let (l, t, r, b) = (l.between(0, mw), t.between(0, mh), r.between(0, mw), b.between(0, mh));
         if r > l && b > t {
             min_x = min_x.min(l);
             min_y = min_y.min(t);
@@ -138,23 +138,55 @@ mod tests {
             assert!((p[0].x - (1920.0 - last.x - last.w)).abs() <= 1.0, "{p:?}");
         }
     }
+    /// The same row after `who` has become `w` wide, on a screen `width` wide.
+    fn grown(items: &[Item<char>], who: char, w: f32, hold: f32, width: f32) -> Vec<Placed<char>> {
+        let now: Vec<_> = items.iter().map(|i| if i.kind == who { it(who, w) } else { *i }).collect();
+        grow(&row(items, width, 8.0), &now, who, hold, (8.0, width - 8.0), 8.0)
+    }
+    fn names(p: &[Placed<char>]) -> String {
+        p.iter().map(|p| p.kind).collect()
+    }
     #[test]
     fn neighbours_step_back_from_the_one_that_grows() {
-        let r = row(&[it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1200.0, 8.0);
-        let p = grow(&r, 'p', 400.0, 0.5, 1200.0, 8.0, 8.0);
+        let items = [it('s', 200.0), it('p', 200.0), it('a', 300.0)];
+        let r = row(&items, 1200.0, 8.0);
+        let p = grown(&items, 'p', 400.0, 0.5, 1200.0);
         assert!(even(&p) && p.len() == 3);
         assert_eq!(p[1].x + 200.0, r[1].x + 100.0, "it stays over the same place");
         // The one at the end grows outwards and nobody has to move.
-        let p = grow(&r, 's', 300.0, 1.0, 1200.0, 8.0, 8.0);
+        let p = grown(&items, 's', 300.0, 1.0, 1200.0);
         assert_eq!((p[0].x + p[0].w, p[1], p[2]), (r[0].x + r[0].w, r[1], r[2]));
     }
     #[test]
+    fn the_whole_row_moves_before_anybody_is_left_out() {
+        let items = [it('p', 200.0), it('a', 500.0), it('m', 40.0), it('t', 90.0), it('d', 170.0), it('s', 260.0)];
+        for width in [2200.0, 2130.0] {
+            let r = row(&items, width, 8.0);
+            for (i, hold) in [(2, 0.0), (3, 0.0), (4, 0.0), (0, 0.5), (0, 1.0), (5, 0.0)] {
+                let p = grown(&items, items[i].kind, 800.0, hold, width);
+                assert!(even(&p) && names(&p) == "pamtds", "{p:?}");
+                assert!(p[0].x >= 8.0 && p[5].x + p[5].w <= width - 8.0, "{p:?}");
+                assert!(p[i].x <= r[i].x && p[i].x + 800.0 >= r[i].x + r[i].w, "what was pressed is still below it: {p:?}");
+            }
+        }
+        // It moves no further than it has to.
+        let p = grown(&items, 't', 800.0, 0.0, 2200.0);
+        assert_eq!(p[5].x + p[5].w, 2192.0);
+    }
+    #[test]
     fn what_grows_stays_on_the_screen() {
-        let r = row(&[it('w', 100.0), it('s', 200.0), it('p', 200.0), it('a', 300.0)], 1000.0, 8.0);
-        let p = grow(&r, 's', 400.0, 1.0, 1000.0, 8.0, 8.0);
-        assert_eq!(p[0], Placed { kind: 's', x: 8.0, w: 400.0 });
-        assert!(even(&p) && p.last().unwrap().x + p.last().unwrap().w <= 992.0);
-        assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "spa", "the outermost gives way");
+        let items = [it('w', 100.0), it('s', 200.0), it('p', 200.0), it('a', 300.0)];
+        let p = grown(&items, 'a', 400.0, 0.0, 1000.0);
+        assert_eq!(p.last(), Some(&Placed { kind: 'a', x: 592.0, w: 400.0 }));
+        assert!(even(&p) && p[0].x >= 8.0);
+        assert_eq!(names(&p), "wspa", "there is just enough room for all");
+        let p = grown(&items, 'a', 500.0, 0.0, 1000.0);
+        assert_eq!(names(&p), "spa", "the outermost gives way");
+        let p = grown(&items, 's', 900.0, 1.0, 1000.0);
+        assert_eq!(p, [Placed { kind: 's', x: 8.0, w: 900.0 }]);
+        // Whoever was not there before opens in the middle.
+        let p = grow(&row(&items[..2], 1000.0, 8.0), &items[..3], 'p', 0.0, (8.0, 992.0), 8.0);
+        assert_eq!((names(&p).as_str(), p[2].x), ("wsp", 400.0));
     }
     #[test]
     fn overflow_keeps_room_for_more() {

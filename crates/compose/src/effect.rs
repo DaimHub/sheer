@@ -1,5 +1,6 @@
 //! Minimal effect graph nodes for `CompositionEffectFactory`: the compositor only needs to be
 //! told which Direct2D effect it is and what its properties are.
+use smooth_shapes::color::Haze;
 use windows::core::*;
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl};
@@ -10,6 +11,7 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::*;
 pub enum Value {
     F32(f32),
     U32(u32),
+    Bool(bool),
 }
 
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
@@ -22,6 +24,17 @@ pub struct Effect {
 impl Effect {
     pub fn saturation(source: IGraphicsEffectSource, amount: f32) -> IGraphicsEffect {
         Effect { id: CLSID_D2D1Saturation, values: vec![Value::F32(amount)], source }.into()
+    }
+    /// `stops` as with a camera: one less halves the light.
+    pub fn exposure(source: IGraphicsEffectSource, stops: f32) -> IGraphicsEffect {
+        Effect { id: CLSID_D2D1Exposure, values: vec![Value::F32(stops)], source }.into()
+    }
+    /// Black becomes `from` and white becomes `to`, each of the three colours by itself.
+    pub fn haze(source: IGraphicsEffectSource, h: Haze) -> IGraphicsEffect {
+        let channel = || [Value::F32(h.to - h.from), Value::F32(h.bend), Value::F32(h.from), Value::Bool(false)];
+        let opacity = [Value::F32(1.0), Value::F32(1.0), Value::F32(0.0), Value::Bool(true)];
+        let values = [channel(), channel(), channel(), opacity].into_iter().flatten().chain([Value::Bool(true)]).collect();
+        Effect { id: CLSID_D2D1GammaTransfer, values, source }.into()
     }
     pub fn blur(source: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffect {
         // Deviation, optimisation (balanced), border (hard: no transparent edge creeping in).
@@ -52,6 +65,7 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         match self.values.get(i as usize) {
             Some(Value::F32(v)) => PropertyValue::CreateSingle(*v)?.cast(),
             Some(Value::U32(v)) => PropertyValue::CreateUInt32(*v)?.cast(),
+            Some(Value::Bool(v)) => PropertyValue::CreateBoolean(*v)?.cast(),
             None => Err(E_INVALIDARG.into()),
         }
     }

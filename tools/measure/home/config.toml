@@ -1,0 +1,16 @@
+[general]
+language = "fr"
+size = "large"
+welcomed = true
+updates = false
+
+[look]
+theme = "dark"
+glass = "live"
+tint = 0.05
+panels = 0.05
+style = "springy"
+speed = "snappy"
+
+[bar]
+order = ["apps", "ai", "mail", "phone", "discord", "status"]

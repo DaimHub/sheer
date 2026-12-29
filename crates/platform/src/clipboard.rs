@@ -84,8 +84,14 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
+/// What is there, unless whoever put it there wants nobody to keep it.
 pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
+}
+/// The same for somebody who pastes. That is what the password from a password manager was copied for.
+pub fn paste(owner: isize) -> Option<Clip> {
+    let _open = Open::new(owner)?;
+    read_open()
 }
 
 /// Several notifications may refer to the same clipboard contents. Check while
@@ -97,24 +103,34 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
         if sequence != 0 && sequence == *last {
             return None;
         }
+        if secret() {
+            return None;
+        }
         let clip = read_open()?;
         *last = GetClipboardSequenceNumber();
         Some(clip)
     }
 }
 
+fn has(format: u32) -> bool {
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+/// Password managers and browsers mark what no other program is to write down.
+fn secret() -> bool {
+    let named = |name| Some(unsafe { RegisterClipboardFormatW(name) }).filter(|f| has(*f));
+    named(w!("ExcludeClipboardContentFromMonitorProcessing")).is_some()
+        || named(w!("Clipboard Viewer Ignore")).is_some()
+        || named(w!("CanIncludeInClipboardHistory")).and_then(bytes).is_some_and(|b| b.first() == Some(&0))
+        // A page cannot mark anything as secret, but Chrome, Edge and the like leave its address.
+        || named(w!("Chromium internal source URL")).and_then(bytes).is_some_and(|b| from_passwords(&b))
+}
+/// Whether an address is a page of Google Password Manager.
+fn from_passwords(url: &[u8]) -> bool {
+    url.starts_with(b"https://passwords.google.com/")
+}
+
 fn read_open() -> Option<Clip> {
     unsafe {
-        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return None;
-            }
-        }
-        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if has(history) && bytes(history).is_some_and(|b| b.first() == Some(&0)) {
-            return None;
-        }
         if has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
             return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![]));
@@ -162,6 +178,10 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         if h.biSize < 40 || w <= 0 || rows == 0 || w > 20_000 || rows > 20_000 || !matches!(h.biBitCount, 8 | 16 | 24 | 32) {
             return None;
         }
+        // How long the rows of a compressed one are only GDI would find out, and it would not stop at the end of ours.
+        if !matches!(h.biCompression, c if c == BI_RGB.0 || c == BI_BITFIELDS.0) {
+            return None;
+        }
         let colors = if h.biBitCount <= 8 {
             if h.biClrUsed > 0 {
                 h.biClrUsed.min(256)
@@ -204,18 +224,38 @@ fn put(format: u32, data: &[u8]) -> bool {
     unsafe {
         let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
         let p = GlobalLock(g) as *mut u8;
-        if p.is_null() {
-            return false;
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            let _ = GlobalUnlock(g);
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        let _ = GlobalUnlock(g);
-        SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
+        // It belongs to Windows from then on, but only if that has worked.
+        let ok = !p.is_null() && SetClipboardData(format, Some(HANDLE(g.0))).is_ok();
+        if !ok {
+            let _ = GlobalFree(Some(g));
+        }
+        ok
     }
 }
 pub fn write(owner: isize, c: &Clip) -> bool {
+    write_as(owner, c, false)
+}
+/// The same for a login code or a password: it can be pasted, but Windows is asked not to keep it in its clipboard history
+/// or send it to other devices, and other programs that keep what is copied are asked to leave it out.
+pub fn write_secret(owner: isize, t: &str) -> bool {
+    write_as(owner, &Clip::Text(t.into()), true)
+}
+fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
+        if secret {
+            for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+                // Better not copied than kept where nobody expects it.
+                if !put(RegisterClipboardFormatW(name), &0u32.to_le_bytes()) {
+                    return false;
+                }
+            }
+        }
         match c {
             Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
             Clip::Files(f) => {
@@ -240,6 +280,13 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn pages_with_passwords_are_told_apart() {
+        assert!(from_passwords(b"https://passwords.google.com/entry/1?x=2\0"));
+        for other in ["https://www.google.com/search?q=passwords.google.com", "https://passwords.google.com.example.com/", "https://example.com/https://passwords.google.com/", ""] {
+            assert!(!from_passwords(other.as_bytes()), "{other}");
+        }
+    }
+    #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.
         let top = [[0, 0, 0, 0], [0, 0, 128, 128], [255, 0, 0, 255]];
@@ -248,6 +295,34 @@ mod tests {
         let want = [[255, 255, 255, 255], [127, 127, 255, 255], [255, 0, 0, 255]];
         assert_eq!((back.w, back.h), (3, 2));
         assert_eq!(back.bgra, want.into_iter().chain([[0, 0, 0, 255]; 3]).flatten().collect::<Vec<u8>>());
+    }
+    /// Whatever another program leaves there and calls a picture.
+    #[test]
+    fn a_damaged_picture_is_only_not_there() {
+        let mut seed = 7u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % n
+        };
+        let whole = as_dib(&Pixels { w: 9, h: 5, bgra: [10, 20, 30, 255].repeat(45) });
+        let mut read = 0;
+        for _ in 0..20_000 {
+            let mut b = whole.clone();
+            // Mostly in the header, where the sizes are.
+            for _ in 0..next(4) {
+                let within = if next(8) == 0 { b.len() as u32 } else { 40 };
+                let at = next(within) as usize;
+                b[at] = [0, 1, 3, 8, 16, 24, 32, 40, 124, 127, 128, 255][next(12) as usize];
+            }
+            if next(3) == 0 {
+                b.truncate(next(b.len() as u32) as usize);
+            }
+            if let Some(p) = dib(&b) {
+                assert_eq!(p.bgra.len(), p.w as usize * p.h as usize * 4);
+                read += 1;
+            }
+        }
+        assert!(read > 1000, "{read}");
     }
     #[test]
     fn many_files_are_kept_whole_or_not_at_all() {

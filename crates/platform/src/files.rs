@@ -1,7 +1,11 @@
 //! Finding files through the index Windows already keeps. Nothing is indexed here.
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use windows::core::*;
 use windows::Storage::Search::*;
 use windows::Storage::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -27,6 +31,21 @@ pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
         }
     }
     out
+}
+
+/// Put a file into the recycle bin; `false` when it is still there. On a disk that has none Windows asks before it
+/// deletes it, so this may take a while and belongs on a thread of its own.
+pub fn recycle(path: &Path) -> bool {
+    // Two zeros end the list of files.
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let how = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
+    unsafe {
+        // The shell wants to be asked from a thread like the one of a window.
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: how.0 as u16, ..Default::default() };
+        SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool()
+    }
 }
 
 /// What programs keep for themselves, and shortcuts to apps, which are found as apps.

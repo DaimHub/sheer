@@ -1,21 +1,79 @@
-//! The calculator inside search: `2*(3+4)`, `sqrt(2)`, `15% of 80`.
+//! The calculator inside search: `2*(3+4)`, `sqrt(2)`, `15% of 80`, `80+20%`. It remembers what it was asked.
+use serde::{Deserialize, Serialize};
+
+/// Calculations that were done, the last one first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Sums(pub Vec<Sum>);
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sum {
+    pub text: String,
+    pub is: f64,
+}
+impl Sums {
+    const MOST: usize = 100;
+    pub fn keep(&mut self, sum: Sum) {
+        self.0.retain(|s| s.text != sum.text);
+        self.0.insert(0, sum);
+        self.0.truncate(Self::MOST);
+    }
+    /// Those with these signs in them or in their answer. Spaces do not count.
+    pub fn find(&self, signs: &str) -> impl Iterator<Item = &Sum> {
+        let plain = |s: &str| s.split_whitespace().collect::<String>().replace(',', ".").to_lowercase();
+        let signs = plain(signs);
+        self.0.iter().filter(move |s| plain(&s.text).contains(&signs) || show(s.is).contains(&signs))
+    }
+    /// What was typed as a calculation. One that begins with a sign, like `*2`, goes on with the last answer.
+    pub fn read(&self, text: &str, comma: bool) -> Option<Sum> {
+        let text = text.trim().trim_start_matches('=').trim();
+        if let Some(is) = eval(text, comma) {
+            return Some(Sum { text: text.into(), is });
+        }
+        // A plus and many digits is a telephone number.
+        let more = text.starts_with(['-', '*', '/', '^', '×', '÷', '²', '³']) || text.starts_with('+') && text.chars().filter(char::is_ascii_digit).count() < 8;
+        let last = self.0.first().filter(|_| more)?;
+        let is = eval(&format!("({:?}){text}", last.is), comma)?;
+        Some(Sum { text: format!("{}{text}", show_in(last.is, comma)), is })
+    }
+}
 
 /// `comma`: the user writes decimals with one, so `1,500` is one and a half. Everybody else means fifteen hundred.
 pub fn eval(src: &str, comma: bool) -> Option<f64> {
+    work_out(src, comma, false)
+}
+/// The same where a bare number is one too, such as in front of a unit.
+pub fn value(src: &str, comma: bool) -> Option<f64> {
+    work_out(src, comma, true)
+}
+fn work_out(src: &str, comma: bool, bare: bool) -> Option<f64> {
     let s = src.trim().trim_end_matches('=');
     let s = if comma { s.to_string() } else { ungroup(s) };
-    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*");
+    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*").replace(" de ", "*").replace('²', "^2").replace('³', "^3");
+    let s = times(&s);
     if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") {
         return None;
     }
     let whole: String = s.split_whitespace().collect();
     // A bare number is not a calculation.
-    if whole.parse::<f64>().is_ok() || !spaced(&s) {
+    if !bare && whole.parse::<f64>().is_ok() || !spaced(&s) {
         return None;
     }
     let mut p = P { c: whole.chars().collect(), i: 0, depth: 0 };
     let v = p.sum()?;
     (p.i == p.c.len() && v.is_finite()).then_some(v)
+}
+
+/// `3 x 4` → `3 * 4`. Anywhere else an x is a letter.
+fn times(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let near = |mut it: Box<dyn Iterator<Item = &char> + '_>| it.find(|c| !c.is_whitespace()).copied();
+    let is = |i: usize| {
+        let (before, after) = (near(Box::new(c[..i].iter().rev())), near(Box::new(c[i + 1..].iter())));
+        // `0x10` is a number of another kind.
+        let hex = i > 0 && c[i - 1] == '0' && !(i > 1 && (c[i - 2].is_ascii_digit() || c[i - 2] == '.'));
+        matches!(c[i], 'x' | 'X') && !hex && before.is_some_and(|b| b.is_ascii_digit() || matches!(b, ')' | '%')) && after.is_some_and(|a| a.is_ascii_digit() || matches!(a, '(' | '.'))
+    };
+    (0..c.len()).map(|i| if is(i) { '*' } else { c[i] }).collect()
 }
 
 /// `5,000` → `5000`. What is not grouped in thousands stays as it is: `1,5`, `0,500`.
@@ -59,6 +117,16 @@ pub fn show(v: f64) -> String {
     if s == "-0" { "0" } else { s }.to_string()
 }
 
+/// The same with the decimal sign of the user.
+pub fn show_in(v: f64, comma: bool) -> String {
+    let s = show(v);
+    if comma {
+        s.replace('.', ",")
+    } else {
+        s
+    }
+}
+
 struct P {
     c: Vec<char>,
     i: usize,
@@ -82,14 +150,21 @@ impl P {
         let mut v = self.product()?;
         loop {
             if self.eat('+') {
-                v += self.product()?
+                v += self.share(v)?
             } else if self.eat('-') {
-                v -= self.product()?
+                v -= self.share(v)?
             } else {
                 self.depth -= 1;
                 return Some(v);
             }
         }
+    }
+    /// What is added to `whole`, or taken away. `80+20%` means a fifth of the eighty.
+    fn share(&mut self, whole: f64) -> Option<f64> {
+        let from = self.i;
+        let v = self.product()?;
+        let part = self.c[from..self.i].split_last().is_some_and(|(last, n)| *last == '%' && n.iter().all(|c| c.is_ascii_digit() || *c == '.'));
+        Some(if part { whole * v } else { v })
     }
     fn product(&mut self) -> Option<f64> {
         let mut v = self.unary()?;
@@ -199,6 +274,58 @@ mod tests {
         for bad in ["7 11", "2026 12", "10 000", "2 3*4", "4*2 3", "1.5 000+1", "1000 000+1"] {
             assert_eq!(eval(bad, false), None, "{bad}");
         }
+    }
+    #[test]
+    fn as_people_write_it() {
+        for (s, v) in [
+            ("80+20%", "96"),
+            ("80 - 25 %", "60"),
+            ("(100+50)-10%", "135"),
+            ("100+20%*2", "100.4"),
+            ("20%+5", "5.2"),
+            ("3 x 4", "12"),
+            ("3x4+1", "13"),
+            ("(1+2)x(3+4)", "21"),
+            ("50% x 80", "40"),
+            ("10x10", "100"),
+            ("5²+1", "26"),
+            ("2³", "8"),
+            ("15% de 80", "12"),
+        ] {
+            assert_eq!(eval(s, false).map(show).as_deref(), Some(v), "{s}");
+        }
+        for bad in ["x64", "4x", "0x1f", "0x10", "5x5 speakers", "max", "²"] {
+            assert_eq!(eval(bad, false), None, "{bad}");
+        }
+        assert_eq!((show_in(0.5, true), show_in(0.5, false), show_in(12.0, true)), ("0,5".into(), "0.5".into(), "12".into()));
+    }
+    #[test]
+    fn it_remembers() {
+        let mut all = Sums::default();
+        assert_eq!(all.read("*2", false), None, "there is nothing to go on with");
+        for t in ["=1/3", "2*(3+4)", "80+20%", "2*(3+4)"] {
+            let sum = all.read(t, false).unwrap();
+            all.keep(sum);
+        }
+        assert_eq!(all.0.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["2*(3+4)", "80+20%", "1/3"]);
+        let go = |all: &Sums, t: &str, comma| all.read(t, comma).map(|s| (s.text, show(s.is)));
+        assert_eq!(go(&all, "*2", false), Some(("14*2".into(), "28".into())));
+        assert_eq!(go(&all, "= -4", false), Some(("14-4".into(), "10".into())));
+        assert_eq!(go(&all, "²", false), Some(("14²".into(), "196".into())));
+        for none in ["*", "+ chat", "", "=", "/home", "*.txt", "+33 612 345 678"] {
+            assert_eq!(go(&all, none, false), None, "{none}");
+        }
+        // The whole answer goes on, not what is shown of it.
+        all.0.retain(|s| s.text == "1/3");
+        assert_eq!(go(&all, "*3", true), Some(("0,3333333333*3".into(), "1".into())));
+        assert_eq!((all.find("1 /").count(), all.find("0,33").count(), all.find("7").count(), all.find("").count()), (1, 1, 0, 1));
+        // A file of its own, and nothing but a list.
+        let text = serde_json::to_string(&all).unwrap();
+        assert_eq!((&text[..2], serde_json::from_str::<Sums>(&text).unwrap()), ("[{", all.clone()));
+        for i in 0..300 {
+            all.keep(Sum { text: format!("{i}+1"), is: 0.0 });
+        }
+        assert_eq!((all.0.len(), all.0[0].text.as_str()), (100, "299+1"));
     }
     #[test]
     fn commas() {

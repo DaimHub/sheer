@@ -6,9 +6,9 @@
 //!
 //! The `@add_` lines are what somebody writes in that language when they add an appointment or a timer: words or phrases with
 //! commas between them. They are understood next to the English ones.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// What the user's setting says to follow the system.
 pub const AUTO: &str = "auto";
@@ -85,15 +85,118 @@ pub struct Words {
     pub minutes: Phrases,
     pub seconds: Phrases,
     pub timer: Phrases,
+    pub when: When,
+}
+/// The words of the longer ways to say when, see `quickadd::when`. English and French have them.
+#[derive(Default)]
+pub struct When {
+    /// "every", "tous les", and how "every other" goes on.
+    pub every: Phrases,
+    pub other: Phrases,
+    /// "un mardi sur deux".
+    pub out_of: Phrases,
+    /// The days of the week in the plural, from Monday on. They say by themselves that it comes again.
+    pub weekly: Vec<Phrases>,
+    /// What "every" goes with to mean Monday to Friday, and what says so by itself.
+    pub workdays: Phrases,
+    pub workweek: Phrases,
+    pub day: Phrases,
+    pub week: Phrases,
+    pub month: Phrases,
+    pub year: Phrases,
+    /// "daily", "weekly", "monthly", "yearly".
+    pub often: Vec<Phrases>,
+    pub and: Phrases,
+    pub of: Phrases,
+    /// "in 20 minutes".
+    pub within: Phrases,
+    /// `5 five`: what a word counts, and in minutes what a phrase lasts.
+    pub numbers: Phrases,
+    pub spans: Phrases,
+    /// "the first of the month".
+    pub first: Phrases,
+    /// Behind the number of a day, such as `th`.
+    pub ordinals: Phrases,
+    /// Morning, noon, afternoon and evening.
+    pub parts: Vec<Phrases>,
+    pub this: Phrases,
+    pub tonight: Phrases,
+    pub next_week: Phrases,
+    pub next_month: Phrases,
+    pub weekend: Phrases,
+    /// Behind a day, such as "prochain".
+    pub coming: Phrases,
+    /// `7 en huit`: behind a day as well, and how many days later that is.
+    pub later: Phrases,
+    /// `31 end of`, `15 mid-`: before a month, and the day of it that is meant.
+    pub ends: Phrases,
+    /// Between two times or days, such as "to", and what is only between days.
+    pub until: Phrases,
+    /// Before the first of two times: "between".
+    pub from: Phrases,
+    pub through: Phrases,
+    /// Like joiners, but they do not say that a day follows.
+    pub lead: Phrases,
+    /// Stand before a date.
+    pub article: Phrases,
+    /// Short names of days that are more often something else: Sam, or "jeu" for a game.
+    pub names: Phrases,
+    /// Behind a time they make it a length: "2h de vélo".
+    pub lasts: Phrases,
+    pub remind: Phrases,
+    /// "note: …".
+    pub jot: Phrases,
+    /// The names of the months, twelve and twelve again.
+    pub months: Vec<&'static str>,
+    /// 5/1 is in January.
+    pub day_first: bool,
 }
 impl Words {
     fn set(&mut self, name: &str, value: &'static str) {
         let list = |v: &'static str| v.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Phrases>();
+        let lists = |v: &'static str| v.split('|').map(list).collect::<Vec<_>>();
+        let w = &mut self.when;
         let to = match name {
+            "every" => &mut w.every,
+            "other" => &mut w.other,
+            "out_of" => &mut w.out_of,
+            "weekly" => return w.weekly = lists(value),
+            "workdays" => &mut w.workdays,
+            "workweek" => &mut w.workweek,
+            "unit_day" => &mut w.day,
+            "unit_week" => &mut w.week,
+            "unit_month" => &mut w.month,
+            "unit_year" => &mut w.year,
+            "often" => return w.often = lists(value),
+            "and" => &mut w.and,
+            "of" => &mut w.of,
+            "in" => &mut w.within,
+            "numbers" => &mut w.numbers,
+            "spans" => &mut w.spans,
+            "first" => &mut w.first,
+            "ordinals" => &mut w.ordinals,
+            "parts" => return w.parts = lists(value),
+            "this" => &mut w.this,
+            "tonight" => &mut w.tonight,
+            "next_week" => &mut w.next_week,
+            "next_month" => &mut w.next_month,
+            "weekend" => &mut w.weekend,
+            "coming" => &mut w.coming,
+            "later" => &mut w.later,
+            "ends" => &mut w.ends,
+            "until" => &mut w.until,
+            "from" => &mut w.from,
+            "through" => &mut w.through,
+            "lead" => &mut w.lead,
+            "article" => &mut w.article,
+            "names" => &mut w.names,
+            "lasts" => &mut w.lasts,
+            "remind" => &mut w.remind,
+            "jot" => &mut w.jot,
             "today" => &mut self.today,
             "tomorrow" => &mut self.tomorrow,
             "after_tomorrow" => &mut self.after_tomorrow,
-            "days" => return self.days = value.split('|').map(list).collect(),
+            "days" => return self.days = lists(value),
             "short" => &mut self.short,
             "joiners" => &mut self.joiners,
             "at" => &mut self.at,
@@ -108,7 +211,8 @@ impl Words {
             "timer" => &mut self.timer,
             _ => return,
         };
-        *to = list(value);
+        // This copy adds to what the original has.
+        to.extend(list(value));
     }
 }
 
@@ -121,8 +225,11 @@ struct Head {
     decimal_comma: bool,
     /// `{}%`, unless the sign stands elsewhere.
     percent: &'static str,
+    colon: &'static str,
     /// How a date is written, with `{weekday}`, `{day}` and `{month}`.
     long_date: &'static str,
+    /// The first of a month in it, where it is not just a number.
+    first_day: &'static str,
     /// The same with `{month}` and `{year}`.
     month_year: &'static str,
     months: Vec<&'static str>,
@@ -138,6 +245,30 @@ struct Texts {
     forms: HashMap<&'static str, Vec<&'static str>>,
 }
 
+/// What this copy adds to the files of the original: its own texts in every language, and more words to understand. Those
+/// words are there in English and French, the others read what the original reads.
+const OURS: [(&str, &str); 16] = [
+    ("en", include_str!("lang/ours/en.txt")),
+    ("de", include_str!("lang/ours/de.txt")),
+    ("es", include_str!("lang/ours/es.txt")),
+    ("fr", include_str!("lang/ours/fr.txt")),
+    ("it", include_str!("lang/ours/it.txt")),
+    ("pt", include_str!("lang/ours/pt.txt")),
+    ("pl", include_str!("lang/ours/pl.txt")),
+    ("cs", include_str!("lang/ours/cs.txt")),
+    ("hu", include_str!("lang/ours/hu.txt")),
+    ("ru", include_str!("lang/ours/ru.txt")),
+    ("tr", include_str!("lang/ours/tr.txt")),
+    ("vi", include_str!("lang/ours/vi.txt")),
+    ("ja", include_str!("lang/ours/ja.txt")),
+    ("ko", include_str!("lang/ours/ko.txt")),
+    ("zh-cn", include_str!("lang/ours/zh-cn.txt")),
+    ("zh-tw", include_str!("lang/ours/zh-tw.txt")),
+];
+fn ours(code: &str) -> &'static str {
+    OURS.iter().find(|o| o.0 == code).map_or("", |o| o.1)
+}
+
 fn list(v: &'static str) -> Vec<&'static str> {
     v.split('|').map(str::trim).collect()
 }
@@ -149,14 +280,16 @@ fn lines(source: &'static str, head: bool) -> impl Iterator<Item = (&'static str
 }
 
 impl Head {
-    fn parse(source: &'static str) -> Head {
+    fn parse(source: &'static str, ours: &'static str) -> Head {
         let mut c = Head {
             name: "",
             tags: vec![],
             rule: Rule::OneOther,
             decimal_comma: false,
             percent: "{}%",
+            colon: ":",
             long_date: "{weekday}, {month} {day}",
+            first_day: "1",
             month_year: "{month} {year}",
             months: vec![],
             months_nominative: vec![],
@@ -165,7 +298,7 @@ impl Head {
             units: vec![],
             words: Words::default(),
         };
-        for (key, value) in lines(source, true) {
+        for (key, value) in lines(source, true).chain(lines(ours, true)) {
             match key {
                 "name" => c.name = value,
                 "tags" => c.tags = list(value),
@@ -181,7 +314,9 @@ impl Head {
                 }
                 "decimal" => c.decimal_comma = value == ",",
                 "percent" => c.percent = value,
+                "colon" => c.colon = value,
                 "long_date" => c.long_date = value,
+                "first_day" => c.first_day = value,
                 "month_year" => c.month_year = value,
                 "months" => c.months = list(value),
                 "months_nominative" => c.months_nominative = list(value),
@@ -195,6 +330,8 @@ impl Head {
                 }
             }
         }
+        c.words.when.months = [&c.months[..], &c.months_nominative].concat();
+        c.words.when.day_first = c.long_date.find("{day}") < c.long_date.find("{month}");
         c
     }
 }
@@ -218,10 +355,16 @@ impl Locale {
         Locale { code, source, head: OnceLock::new(), texts: OnceLock::new() }
     }
     fn head(&self) -> &Head {
-        self.head.get_or_init(|| Head::parse(self.source))
+        self.head.get_or_init(|| Head::parse(self.source, ours(self.code)))
     }
     fn texts(&self) -> &Texts {
-        self.texts.get_or_init(|| Texts::parse(self.source))
+        self.texts.get_or_init(|| {
+            let mut t = Texts::parse(self.source);
+            let ours = Texts::parse(ours(self.code));
+            t.one.extend(ours.one);
+            t.forms.extend(ours.forms);
+            t
+        })
     }
     pub fn words(&self) -> &Words {
         &self.head().words
@@ -292,11 +435,26 @@ pub fn decimal_comma() -> bool {
 }
 
 pub fn tr(en: &'static str) -> &'static str {
-    current().texts().one.get(en).copied().unwrap_or(en)
+    current().texts().one.get(en).copied().unwrap_or_else(|| missing(en))
 }
-/// Whether every language other than English has this text.
+/// Texts that were not in the language in use, once somebody has asked for them.
+static MISSED: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+#[cold]
+fn missing(en: &str) -> &str {
+    if LANGUAGE.load(Ordering::Relaxed) != SOURCE {
+        if let Some(all) = MISSED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            all.insert(en.into());
+        }
+    }
+    en
+}
+/// What was missing since the last time.
+pub fn missed() -> BTreeSet<String> {
+    MISSED.lock().unwrap_or_else(|e| e.into_inner()).replace(BTreeSet::new()).unwrap_or_default()
+}
+/// Whether this text has its translations: every language has the same texts of the original, French those of this copy as well.
 pub fn known(en: &str) -> bool {
-    LOCALES.iter().skip(1).all(|l| l.texts().one.contains_key(en))
+    find("fr").is_some_and(|l| l.texts().one.contains_key(en))
 }
 
 /// What to understand: English, the language in use, and those the user has a keyboard for.
@@ -308,15 +466,22 @@ pub fn words() -> Vec<&'static Words> {
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     let c = current();
     let form = c.texts().forms.get(format!("{one}|{many}").as_str()).and_then(|f| f.get(c.head().rule.form(n)).copied());
-    match form.unwrap_or(if n == 1 { one } else { many }) {
+    match form.unwrap_or_else(|| missing(if n == 1 { one } else { many })) {
         f if f.contains("{}") => f.replace("{}", &n.to_string()),
         f => format!("{n} {f}"),
     }
 }
 
-/// `50%`, or `%50` in Turkish.
+/// `50%`, `50 %` in French, or `%50` in Turkish.
 pub fn percent(n: impl std::fmt::Display) -> String {
-    current().head().percent.replace("{}", &n.to_string())
+    current().head().percent.replace("{}", &n.to_string()).replace('~', THIN)
+}
+/// Between a number and what it counts, where a language wants that. Files write it as `~`. A line is not broken there.
+const THIN: &str = "\u{202f}";
+
+/// `Copy: 482 913`, with a space before the colon where the language wants one.
+pub fn about(what: impl std::fmt::Display, said: impl std::fmt::Display) -> String {
+    format!("{what}{} {said}", current().head().colon.replace('~', THIN))
 }
 
 /// A name from the list of the language, or from English where it has none.
@@ -343,8 +508,16 @@ pub fn capital(s: &str) -> String {
 }
 /// `Thursday, December 24` / `czwartek, 24 grudnia`.
 pub fn long_date(d: crate::date::Date) -> String {
+    dated(current().head().long_date.replace("{weekday}", weekday(d.weekday())), d)
+}
+/// The same without the day of the week.
+pub fn day_month(d: crate::date::Date) -> String {
+    dated(current().head().long_date.replace("{weekday}", ""), d).trim_matches([',', ' ']).into()
+}
+fn dated(form: String, d: crate::date::Date) -> String {
     let month = name(|c| &c.months, (d.m.max(1) as usize - 1) % 12);
-    current().head().long_date.replace("{weekday}", weekday(d.weekday())).replace("{day}", &d.d.to_string()).replace("{month}", month)
+    let day = if d.d == 1 { current().head().first_day.to_string() } else { d.d.to_string() };
+    form.replace("{day}", &day).replace("{month}", month)
 }
 
 pub fn span(secs: i64) -> String {
@@ -355,7 +528,7 @@ pub fn exact(secs: i64) -> String {
 }
 fn duration_units(s: String) -> String {
     let units = &current().head().units;
-    s.chars().map(|c| ["d", "h", "m", "s"].iter().position(|u| u.starts_with(c)).and_then(|i| units.get(i)).map_or(c.to_string(), |u| u.to_string())).collect()
+    s.chars().map(|c| ["d", "h", "m", "s"].iter().position(|u| u.starts_with(c)).and_then(|i| units.get(i)).map_or(c.to_string(), |u| u.replace('~', THIN))).collect()
 }
 
 #[cfg(test)]
@@ -455,6 +628,12 @@ mod tests {
             set_language(code);
             assert_eq!([long_date(d), month_year(d), plural(5, "window", "windows")], [day, month, windows].map(String::from), "{code}");
         }
+        for (code, day) in [("en", "December 24"), ("fr", "24 décembre"), ("es", "24 de diciembre"), ("hu", "december 24."), ("ja", "12月24日"), ("ko", "12월 24일"), ("tr", "24 Aralık")] {
+            set_language(code);
+            assert_eq!(day_month(d), day, "{code}");
+        }
+        set_language("fr");
+        assert_eq!((day_month(d.add(8)), long_date(d.add(8))), ("1er janvier".into(), "vendredi 1er janvier".into()));
         set_language("tr");
         assert_eq!((percent(50), exact(90)), ("%50".into(), "1dk 30sn".into()));
         set_language("fr");
@@ -483,9 +662,9 @@ mod tests {
             assert!(w.days.len() == 7 && w.days.iter().chain([&w.today, &w.tomorrow, &w.hours, &w.minutes, &w.seconds, &w.timer]).all(|p| !p.is_empty()), "{}: @add_", l.code);
             assert!(w.short.iter().all(|s| w.days.iter().any(|d| d.contains(s))) && w.at.iter().all(|a| w.joiners.contains(a)), "{}: @add_short or @add_at", l.code);
         }
-        let first = find("pl").unwrap().texts();
+        let first = Texts::parse(find("pl").unwrap().source);
         for l in LOCALES.iter().skip(1) {
-            let c = l.texts();
+            let c = Texts::parse(l.source);
             let mut lines = HashSet::new();
             for line in l.source.lines().filter(|l| !l.starts_with('@')) {
                 let (key, value) = line.split_once(" = ").expect("invalid translation entry");
@@ -502,6 +681,55 @@ mod tests {
             assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
             let (a, b): (HashSet<_>, HashSet<_>) = (c.forms.keys().collect(), first.forms.keys().collect());
             assert_eq!(a, b, "{}: not the same forms as {}", l.code, "pl");
+        }
+    }
+    /// A line never ends between « and its word, nor begins with a question mark.
+    #[test]
+    fn french_signs_stay_with_their_words() {
+        for text in [find("fr").unwrap().source, ours("fr")] {
+            for (_, said) in text.lines().filter(|l| !l.starts_with('@')).filter_map(|l| l.split_once(" = ")) {
+                assert!(!["« ", " »", " :", " ;", " ?", " !"].iter().any(|s| said.contains(s)), "{said}");
+            }
+        }
+    }
+    /// What the settings give as an example has to work when somebody types it.
+    #[test]
+    fn the_example_of_a_conversion_is_one() {
+        const TEXT: &str = "“5 mi in km” or “72 °F”, worked out on this PC";
+        for l in LOCALES.iter() {
+            let text = Texts::parse(ours(l.code)).one.get(TEXT).copied().unwrap_or(TEXT);
+            let (from, to) = (text.find("5 mi").unwrap(), text.find("km").unwrap() + 2);
+            let said = crate::convert::read(&text[from..to], false, false).unwrap_or_else(|| panic!("{}: {text}", l.code));
+            assert_eq!(said.shown, "8.04672 km", "{}", l.code);
+            assert!(text.contains("72 °F"), "{}", l.code);
+        }
+    }
+    #[test]
+    fn our_own_texts_are_whole() {
+        assert!(OURS.iter().all(|o| o.1.lines().all(|l| l.contains(" = "))), "a line without a translation");
+        assert!(ours("en").lines().all(|l| l.starts_with('@')), "English needs no translation");
+        let french = Texts::parse(ours("fr"));
+        for l in LOCALES.iter().skip(1) {
+            let (code, theirs, own) = (l.code, Texts::parse(l.source), Texts::parse(ours(l.code)));
+            // The program has had other names, and none of them is left in what it says.
+            for was in ["Smooth", "Plinthe"] {
+                assert!(!l.source.contains(was) && !ours(code).contains(was), "{code}: {was}");
+            }
+            let all = ours(code).lines().filter(|l| !l.starts_with('@')).count();
+            assert_eq!(all, own.one.len() + own.forms.len(), "{code}: a text is there twice");
+            assert!(own.one.len() == french.one.len() && own.one.keys().all(|k| french.one.contains_key(k)), "{code}: not the same texts as in French");
+            assert!(own.forms.len() == french.forms.len() && own.forms.keys().all(|k| french.forms.contains_key(k)), "{code}: not the same forms as in French");
+            for (key, value) in &own.one {
+                assert!(!theirs.one.contains_key(key), "{code}: the original has it already: {key}");
+                assert!(!value.is_empty(), "{code}: {key}");
+                for mark in ["{}", "{keys}"] {
+                    assert_eq!(key.matches(mark).count(), value.matches(mark).count(), "{code}: {mark} in {key}");
+                }
+            }
+            for (key, forms) in &own.forms {
+                assert!(!theirs.forms.contains_key(key), "{code}: the original has it already: {key}");
+                assert!(forms.len() == l.head().rule.forms() && forms.iter().all(|f| !f.is_empty()), "{code}: {key}");
+            }
         }
     }
 }

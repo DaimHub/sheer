@@ -102,17 +102,11 @@ fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     Ok(b)
 }
 
-/// Something in the air above everything else, with its shadow. `w` and `h` as they are on the screen.
+/// Something in the air above everything else. `w` and `h` as they are on the screen.
 fn afloat(gfx: &Rc<Gfx>, w: f32, h: f32, k: f32, draw: impl Fn(&mut Painter)) -> Result<ContainerVisual> {
     let c = &gfx.compositor;
     let l = gfx.layer()?;
     l.paint(w / k, h / k, k, draw)?;
-    let shadow = c.CreateDropShadow()?;
-    shadow.SetMask(l.brush())?;
-    shadow.SetBlurRadius(26.0 * k)?;
-    shadow.SetOffset(Vector3 { X: 0.0, Y: 8.0 * k, Z: 0.0 })?;
-    shadow.SetOpacity(0.45)?;
-    l.visual.SetShadow(&shadow)?;
     let v = c.CreateContainerVisual()?;
     v.Children()?.InsertAtTop(&l.visual)?;
     Ok(v)
@@ -126,7 +120,7 @@ pub struct Held {
 }
 impl Held {
     /// `grip` is the place in the picture the pointer has it by.
-    pub fn new(gfx: &Rc<Gfx>, b: &Bitmap, (w, h): (f32, f32), grip: (f32, f32), k: f32, spring: Option<Spring>) -> Result<Held> {
+    pub fn new(gfx: &Rc<Gfx>, b: &Rc<Bitmap>, (w, h): (f32, f32), grip: (f32, f32), k: f32, spring: Option<Spring>) -> Result<Held> {
         let body = afloat(gfx, w, h, k, |p| p.image(b, p.area(), 0.0, 1.0))?;
         body.SetCenterPoint(Vector3 { X: grip.0, Y: grip.1, Z: 0.0 })?;
         body.SetOffset(Vector3 { X: -grip.0, Y: -grip.1, Z: 0.0 })?;
@@ -155,7 +149,7 @@ impl Held {
 /// A picture that flies from one place to another and shrinks on the way. `from` and `to` have the
 /// same shape. A `fresh` one pops up where it starts. It is gone when `time` is over.
 #[allow(clippy::too_many_arguments)]
-pub fn fly(gfx: &Rc<Gfx>, b: &Bitmap, k: f32, from: Rect, to: Rect, radius: f32, fresh: bool, time: Duration) -> Result<ContainerVisual> {
+pub fn fly(gfx: &Rc<Gfx>, b: &Rc<Bitmap>, k: f32, from: Rect, to: Rect, radius: f32, fresh: bool, time: Duration) -> Result<ContainerVisual> {
     let c = &gfx.compositor;
     // It lands with the corners of the place it lands on.
     let q = radius * from.w / to.w.max(1.0);

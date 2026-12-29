@@ -55,6 +55,9 @@ pub struct StashItem {
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// What is written in the picture. Empty when nothing is, and not there when nobody has read it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
 }
 
 /// A part of the list.
@@ -94,6 +97,33 @@ impl StashItem {
         let t = t.trim();
         (t.len() == 7 && t.starts_with('#')).then(|| Color::parse(t)).flatten()
     }
+    /// What can be copied out of the picture, if anything is written in it.
+    pub fn written(&self) -> Option<&str> {
+        self.written.as_deref().filter(|w| self.is_image() && !w.is_empty())
+    }
+    /// The line in the picture for which a search has found it, from a little before the first of the words on.
+    pub fn found(&self, query: &str) -> Option<String> {
+        const BEFORE: usize = 24;
+        let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(fold).collect()).collect();
+        let at = |l: &[char], w: &[char]| l.windows(w.len()).position(|x| x == w);
+        let mut best: Option<(usize, usize, &str)> = None;
+        for line in self.written()?.lines() {
+            let l: Vec<char> = line.chars().map(fold).collect();
+            let hits: Vec<usize> = words.iter().filter_map(|w| at(&l, w)).collect();
+            // The line with most of the words, and of those the first.
+            if hits.len() > best.map_or(0, |b| b.0) {
+                best = Some((hits.len(), hits.into_iter().min().unwrap_or(0), line));
+            }
+        }
+        let (_, first, line) = best?;
+        if first <= BEFORE {
+            return Some(line.into());
+        }
+        let rest: String = line.chars().skip(first - BEFORE).collect();
+        // Begin with a whole word, unless there is only one.
+        let from = rest.char_indices().take(BEFORE).find(|c| c.1 == ' ').map_or(0, |c| c.0 + 1);
+        Some(format!("…{}", &rest[from..]))
+    }
     /// The beginning of a text in one line.
     pub fn line(&self) -> String {
         let t = match &self.kind {
@@ -120,7 +150,7 @@ impl StashItem {
             StashKind::Text(t) => t.chars().take(FAR).collect(),
             StashKind::Files(f) => f.iter().flat_map(|f| [f.as_str(), "\n"]).collect(),
             StashKind::Code { code, from } => format!("{code}\n{from}\ncode\n{}", tr("Code")),
-            StashKind::Image(_) => String::new(),
+            StashKind::Image(_) => self.written().unwrap_or_default().into(),
         };
         if self.face().is_some() {
             t += &format!("\npicture\n{}", tr("Picture"));
@@ -147,6 +177,18 @@ impl StashItem {
     fn is_image(&self) -> bool {
         matches!(self.kind, StashKind::Image(_))
     }
+}
+
+/// Does this text open a door? A password made for one program, as Google, Yahoo and Apple make them: four times four letters. A
+/// private key, or the key of a service. Those are copied once, to be pasted somewhere, and should not lie about afterwards.
+pub fn secret(text: &str) -> bool {
+    const KEYS: [&str; 15] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "xoxb-", "xoxp-", "AKIA", "AIza", "npm_", "pypi-", "hf_"];
+    let t = text.trim();
+    let mut parts = t.split([' ', '\u{a0}', '-']);
+    let four = || parts.next().is_some_and(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_lowercase()));
+    std::iter::repeat_with(four).take(4).all(|x| x) && t.chars().count() == 19
+        || t.starts_with("-----BEGIN ") && t.contains("PRIVATE KEY")
+        || t.len() >= 20 && !t.contains(char::is_whitespace) && KEYS.iter().any(|k| t.starts_with(k))
 }
 
 /// Is this file a picture, by its name?
@@ -202,13 +244,16 @@ impl Stash {
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
 
-    /// The same thing copied again moves up. Returns image files that fell out.
+    /// The same thing copied again moves up, and a password is not kept at all. Returns image files that fell out.
     pub fn push(&mut self, kind: StashKind, at: i64, picture: Option<Picture>) -> Vec<String> {
+        if matches!(&kind, StashKind::Text(t) if secret(t)) {
+            return vec![];
+        }
         let mut new = match self.items.iter().position(|x| x.kind == kind) {
             Some(i) => self.items.remove(i),
             None => {
                 self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None }
+                StashItem { id: self.next, at, pinned: false, kind, picture: None, written: None }
             }
         };
         new.at = at;
@@ -240,11 +285,24 @@ impl Stash {
         self.items = keep;
         images(&gone)
     }
-    /// Older versions wrote login codes down. True if there were any.
-    pub fn forget_codes(&mut self) -> bool {
+    /// Older versions wrote login codes and passwords down. True if there were any.
+    pub fn forget_secrets(&mut self) -> bool {
         let n = self.items.len();
-        self.items.retain(|i| !i.passing());
+        self.items.retain(|i| i.pinned || !i.passing() && !matches!(&i.kind, StashKind::Text(t) if secret(t)));
         self.items.len() < n
+    }
+    /// This text turned out to be a password. True if it was there.
+    pub fn forget(&mut self, text: &str) -> bool {
+        let n = self.items.len();
+        self.items.retain(|i| !matches!(&i.kind, StashKind::Text(t) if t.trim() == text.trim()));
+        self.items.len() < n
+    }
+    /// Pictures in which nobody has looked for words yet, the newest first.
+    pub fn unread(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.items.iter().filter(|i| i.written.is_none()).filter_map(|i| match &i.kind {
+            StashKind::Image(p) => Some((i.id, p.as_str())),
+            _ => None,
+        })
     }
     /// Pinned things survive.
     pub fn clear(&mut self) -> Vec<String> {
@@ -303,6 +361,39 @@ mod tests {
     }
     const SHOT: Picture = Picture { w: 8, h: 6, bytes: 900, shot: true };
 
+    #[test]
+    fn a_password_is_not_kept() {
+        for t in ["abcd efgh ijkl mnop", " abcd\u{a0}efgh\u{a0}ijkl\u{a0}mnop\n", "abcd-efgh-ijkl-mnop", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz", "ghp_0123456789abcdefghij"] {
+            assert!(secret(t), "{t:?}");
+        }
+        for t in [
+            "",
+            "abcd efgh ijkl",
+            "abcd efgh ijkl mnop qrst",
+            "Abcd efgh ijkl mnop",
+            "abcd  efgh ijkl mnop",
+            "ab12 cd34 ef56 gh78",
+            "sk-short",
+            "task-list for the week of the move",
+            "ssh-ed25519 AAAAC3Nza",
+        ] {
+            assert!(!secret(t), "{t:?}");
+        }
+        let mut s = Stash::default();
+        s.push(text("a note"), 1, None);
+        assert!(s.push(text("abcd efgh ijkl mnop"), 2, None).is_empty());
+        assert_eq!(s.items.len(), 1);
+        // One from before goes, unless it was pinned on purpose.
+        for (id, pinned) in [(7, false), (8, true)] {
+            s.items.push(StashItem { id, at: 1, pinned, kind: text("abcd efgh ijkl mnop"), picture: None, written: None });
+        }
+        assert!(s.forget_secrets() && !s.forget_secrets());
+        assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 8]);
+        // Typed into a field for passwords, it was one, whatever it looks like.
+        s.push(text("correct horse\n"), 3, None);
+        assert!(s.forget("correct horse") && !s.forget("correct horse"));
+        assert_eq!(s.items.len(), 2);
+    }
     #[test]
     fn moves_up_and_forgets() {
         let mut s = Stash::default();
@@ -368,8 +459,44 @@ mod tests {
         assert!(s.find("plan nothing", Sort::All).is_empty());
     }
     #[test]
+    fn a_picture_is_found_by_what_is_written_in_it() {
+        let mut s = Stash::default();
+        s.push(image(1), 1, Some(SHOT));
+        s.push(image(2), 2, None);
+        s.push(image(3), 3, None);
+        s.push(text("harbour"), 4, None);
+        assert_eq!(s.unread().map(|u| u.0).collect::<Vec<_>>(), [3, 2, 1]);
+        s.items[1].written = Some(String::new());
+        s.items[3].written = Some("Tide table\nThe Harbour office opens at eight\nHarbour gate, eight\nZażółć".into());
+        assert_eq!(s.unread().map(|u| u.0).collect::<Vec<_>>(), [2]);
+        assert_eq!((s.items[1].written(), s.items[2].written()), (None, None));
+        assert_eq!(s.find("harbour", Sort::Pictures), [1]);
+        assert_eq!(s.find("harbour", Sort::All), [4, 1]);
+        assert!(s.find("harbour nothing", Sort::Pictures).is_empty());
+        let of = |q: &str| s.items[3].found(q);
+        assert_eq!(of("tide").as_deref(), Some("Tide table"));
+        assert_eq!(of("EIGHT harbour").as_deref(), Some("The Harbour office opens at eight"), "both words, and the first such line");
+        assert_eq!(of("zazo").as_deref(), Some("Zażółć"));
+        assert_eq!((of("screenshot"), of(""), of("  ")), (None, None, None), "found by something else");
+        // Copied again, it need not be read again.
+        s.push(image(1), 9, Some(SHOT));
+        assert!(s.items[0].written().is_some());
+        let again: Stash = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(again.items, s.items);
+    }
+    #[test]
+    fn a_long_line_begins_near_what_was_looked_for() {
+        let mut i = StashItem { id: 1, at: 0, pinned: false, kind: image(1), picture: None, written: None };
+        i.written = Some(format!("{} the blue folder is here", "very long before that".repeat(6)));
+        let f = i.found("folder").unwrap();
+        assert!(f.starts_with('…') && f.ends_with("the blue folder is here") && f.chars().count() < 50, "{f}");
+        i.written = Some(format!("{}folder", "é".repeat(90)));
+        let f = i.found("folder").unwrap();
+        assert!(f.starts_with("…é") && f.ends_with("éfolder"), "{f}");
+    }
+    #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, written: None };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());
@@ -403,7 +530,7 @@ mod tests {
         let kept = serde_json::to_string(&s).unwrap();
         assert!(!kept.contains("111222") && kept.contains("333444") && s.items.len() == 3, "{kept}");
         assert_eq!(serde_json::from_str::<Stash>(&kept).unwrap().next, 3, "the next one gets a number of its own");
-        assert!(s.forget_codes() && !s.forget_codes() && s.items.len() == 2);
+        assert!(s.forget_secrets() && !s.forget_secrets() && s.items.len() == 2);
     }
     #[test]
     fn reads_what_older_versions_wrote() {

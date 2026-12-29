@@ -9,6 +9,12 @@ pub static SIZE: AtomicI32 = AtomicI32::new(64);
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
 
+/// Pictures that a phone has sent with its notifications. Nobody here can load them again.
+pub const PHONE: &str = "phone:";
+
+/// Pictures of those in a call. They are fetched when they are to be seen, and not by the ones who load icons.
+pub const DISCORD: &str = "discord:";
+
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
@@ -26,7 +32,7 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
-    if key.starts_with("tray:") || key.is_empty() {
+    if key.starts_with("tray:") || key.starts_with(PHONE) || key.starts_with(DISCORD) || key.is_empty() {
         return None;
     }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();

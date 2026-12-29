@@ -1,4 +1,5 @@
 //! Pictures in and out of memory: icons, files, bitmaps.
+use smooth_core::Between;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -25,7 +26,7 @@ impl Pixels {
     }
     /// Shrink by averaging; used for colour extraction and blurring.
     pub fn shrink(&self, w: u32, h: u32) -> Pixels {
-        let (w, h) = (w.clamp(1, self.w.max(1)), h.clamp(1, self.h.max(1)));
+        let (w, h) = (w.between(1, self.w), h.between(1, self.h));
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             let (y0, y1) = (y * self.h / h, ((y + 1) * self.h / h).max(y * self.h / h + 1));
@@ -54,7 +55,7 @@ impl Pixels {
         let mut tmp = vec![0u8; self.bgra.len()];
         let pass = |src: &[u8], dst: &mut [u8], n: usize, lines: usize, step: usize, line: usize| {
             for l in 0..lines {
-                let at = |i: isize| l * line + (i.clamp(0, n as isize - 1) as usize) * step;
+                let at = |i: isize| l * line + (i.between(0, n as isize - 1) as usize) * step;
                 for c in 0..4 {
                     let r = radius as isize;
                     let mut sum: u32 = (-r..=r).map(|i| src[at(i) + c] as u32).sum();
@@ -74,6 +75,16 @@ impl Pixels {
 
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+/// Another size of the same picture.
+pub fn scaled(p: &Pixels, w: u32, h: u32) -> Result<Pixels> {
+    unsafe {
+        let f = wic()?;
+        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let s = f.CreateBitmapScaler()?;
+        s.Initialize(&bmp, w.max(1), h.max(1), WICBitmapInterpolationModeFant)?;
+        copy_out(&f, &s.cast()?, 0)
+    }
 }
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {

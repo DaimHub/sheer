@@ -1,7 +1,8 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
-use crate::util::{process_path, take};
+use crate::util::{parents, process_path, take};
 use crate::Post;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -35,6 +36,23 @@ pub struct Sound {
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
 }
+/// One app, by all that its sound may come from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Whose {
+    /// What the answer is to say it is about.
+    pub id: String,
+    /// Its programs, with their paths.
+    pub exes: Vec<String>,
+    /// The processes that have its windows, and those that have windows of other apps.
+    pub own: Vec<u32>,
+    pub others: Vec<u32>,
+}
+/// How loud an app is now; nothing if there is no sound of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub id: String,
+    pub volume: Option<f32>,
+}
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
@@ -45,6 +63,8 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Change one app by hundredths. What came of it is told right away.
+    App(Whose, i32),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -179,6 +199,45 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
+/// Turn up or down whatever an app plays.
+fn turn(e: &IMMDeviceEnumerator, w: &Whose, steps: i32) -> Option<f32> {
+    unsafe {
+        // It may have another output than the rest.
+        let all = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        let all: Vec<Control> = (0..all.GetCount().ok()?).filter_map(|i| all.Item(i).ok()).flat_map(|d| controls(&d).unwrap_or_default()).filter(|c| !c.2.is_empty()).collect();
+        let mut its: Vec<&Control> = all.iter().filter(|c| w.exes.iter().any(|x| x.eq_ignore_ascii_case(&c.2))).collect();
+        if its.is_empty() && !w.own.is_empty() {
+            // Some apps are a web page in a window, and that comes from a program they have started.
+            let up = parents();
+            its = all.iter().filter(|c| c.0.GetProcessId().is_ok_and(|p| comes_from(p, &w.own, &w.others, &up))).collect();
+        }
+        let now = its.iter().filter_map(|c| c.1.GetMasterVolume().ok()).reduce(f32::max)?;
+        let x = stepped(now, steps);
+        for c in its {
+            let _ = c.1.SetMasterVolume(x, std::ptr::null());
+            let _ = c.1.SetMute(x <= 0.001, std::ptr::null());
+        }
+        Some(x)
+    }
+}
+fn stepped(now: f32, steps: i32) -> f32 {
+    (((now * 100.0).round() + steps as f32) / 100.0).clamp(0.0, 1.0)
+}
+/// Whether one of these has started a process, or what started it. If that has windows of another app, it belongs there.
+fn comes_from(mut p: u32, own: &[u32], others: &[u32], up: &HashMap<u32, u32>) -> bool {
+    // Numbers are used again, so this could go round in a circle.
+    for _ in 0..8 {
+        if own.contains(&p) || others.contains(&p) {
+            return own.contains(&p);
+        }
+        match up.get(&p) {
+            Some(by) if *by > 4 => p = *by,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Tracks which programs use a microphone.
 pub struct Ears {
     e: IMMDeviceEnumerator,
@@ -221,11 +280,11 @@ impl Ears {
 }
 
 /// Runs until the sender is dropped.
-pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+pub fn start(post: Post<Sound>, heard: Post<Heard>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
-        let Ok(e) = enumerator() else { return };
+        let Some(e) = crate::util::patiently(enumerator) else { return };
         let refresh = || {
             let own = own.clone();
             Listener(Box::new(move || drop(own.send(Cmd::Refresh))))
@@ -260,9 +319,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(*x <= 0.001, std::ptr::null());
                     }
                     Cmd::Step(n) => {
-                        let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-                        let x = ((now * 100.0).round() + *n as f32) / 100.0;
-                        let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
+                        let x = stepped(v.GetMasterVolumeLevelScalar().unwrap_or(0.0), *n);
+                        let _ = v.SetMasterVolumeLevelScalar(x, std::ptr::null());
                         let _ = v.SetMute(x <= 0.001, std::ptr::null());
                     }
                     Cmd::ToggleMute => {
@@ -292,6 +350,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                 }
+                Cmd::App(w, n) => heard(Heard { id: w.id.clone(), volume: turn(&e, w, *n) }),
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
@@ -322,6 +381,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
+                    (Cmd::App(a, x), Cmd::App(b, y)) if a == b => next = Cmd::App(a.clone(), x + y),
                     _ => {
                         kept = Some(c);
                         break;
@@ -541,6 +601,17 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn whose_sound_it_is() {
+        // 10 has a window and started 11, which started 12. 20 was started by 10 and has a window of another app.
+        let up: HashMap<u32, u32> = [(10, 5), (11, 10), (12, 11), (20, 10), (21, 20), (5, 4), (30, 31), (31, 30)].into();
+        let its = |p| comes_from(p, &[10], &[20], &up);
+        assert_eq!([10, 11, 12, 20, 21, 5, 30, 99].map(its), [true, true, true, false, false, false, false, false]);
+    }
+    #[test]
+    fn louder_and_quieter() {
+        assert_eq!([stepped(0.5, 2), stepped(0.503, -4), stepped(0.99, 4), stepped(0.01, -2)], [0.52, 0.46, 1.0, 0.0]);
+    }
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

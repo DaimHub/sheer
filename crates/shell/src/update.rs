@@ -1,12 +1,12 @@
 //! Updating. The new version is fetched, checked and tried before anything is replaced. The old file
 //! stays next to it, and that old program watches over the first seconds of the new one: if it does not
-//! start, everything goes back to how it was.
+//! start, everything goes back to how it was. A copy of another version that was started by hand takes over in the same way.
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
-use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
+use smooth_core::release::{self, Memory, Release, Version, LARGEST};
 use smooth_core::store;
-use smooth_platform::util::{sha256, thread};
+use smooth_platform::util::{process_path, sha256, thread};
 use smooth_platform::web;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -36,33 +36,46 @@ fn new(exe: &Path) -> PathBuf {
 fn old(exe: &Path) -> PathBuf {
     exe.with_extension("old.exe")
 }
-/// Once nobody needs them any more.
+/// Once the new one has shown that it works. The one before stays beside it under its number, for whoever wants it back.
 pub fn clean() {
-    clean_beside(&exe());
+    let exe = exe();
+    let _ = std::fs::remove_file(new(&exe));
+    if old(&exe).exists() {
+        thread("clean", move || put_aside(&old(&exe), which(&old(&exe))));
+    }
 }
+fn put_aside(old: &Path, version: Option<Version>) {
+    let kept = version.map(|n| old.with_file_name(format!("sheer-{n}.exe"))).filter(|p| !p.exists());
+    if kept.is_none_or(|p| std::fs::rename(old, p).is_err()) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+/// All that updating has left next to this program.
 pub fn clean_beside(exe: &Path) {
-    for f in [new(exe), old(exe)] {
+    let before = exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| numbered(p));
+    for f in before.chain([new(exe), old(exe)]) {
         let _ = std::fs::remove_file(f);
     }
 }
 
 /// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// Smooth itself never sees a password or a token.
+/// This program itself never sees a password or a token.
 fn gh(args: &[&str]) -> Option<Vec<u8>> {
     let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 
-pub fn look(link: &Link) {
+/// Ask the repository `repo` for its newest release.
+pub fn look(link: &Link, repo: &'static str) {
     let link = link.clone();
     thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
+        let path = format!("repos/{repo}/releases/latest");
         let text = match web::get(&format!("https://api.github.com/{path}")) {
             Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
             r => r.map(Some),
         };
         link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
+            Ok(t) => t.and_then(|t| release::read(&t, repo)).map_or(Answer::Nothing, Answer::Newest),
             Err(_) => Answer::Silence,
         }));
     });
@@ -99,7 +112,7 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
 }
 
 fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
-    let (new, old) = (new(exe), old(exe));
+    let new = new(exe);
     let write = || {
         use std::io::Write;
         let mut f = std::fs::File::create(&new)?;
@@ -107,28 +120,82 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         f.sync_all()
     };
     // A folder that belongs to administrators, for example.
-    write().map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
+    write().map_err(|e| format!("{} {e}", tr("Sheer cannot change its own file:")))?;
+    if which(&new) != Some(r.version) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    make_room(&old, Duration::from_secs(30));
+    swap(exe, exe, std::process::id(), &r.version.to_string(), trial)
+}
+/// The new file takes the name of the program. The one that is running, from the file `was`, is waited for by that old file, which
+/// then starts the new one.
+fn swap(exe: &Path, was: &Path, running: u32, version: &str, trial: bool) -> Result<(), String> {
+    let (new, old) = (new(exe), old(exe));
+    make_room(&old, Duration::from_secs(30), which);
     // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
+    let swapped = std::fs::rename(was, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, was))));
+    swapped.map_err(|e| format!("{} {e}", tr("Sheer cannot change its own file:")))?;
     let mut c = Command::new(&old);
-    c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
+    c.args(["--handover", &running.to_string(), version]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
         let _ = std::fs::rename(exe, &new);
-        let _ = std::fs::rename(&old, exe);
+        let _ = std::fs::rename(&old, was);
         e.to_string()
     })
 }
+
+/// Which one of ours it is, by what it answers to `--version`.
+fn version(said: &str) -> Option<Version> {
+    Version::parse(said.strip_prefix(smooth_core::APP)?.strip_prefix(' ')?.split_whitespace().next()?)
+}
+fn which(exe: &Path) -> Option<Version> {
+    says(exe).and_then(|s| version(&s))
+}
+/// A version that is put beside another one, like `sheer-1.0.0.exe`.
+fn numbered(exe: &Path) -> bool {
+    let name = exe.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.strip_prefix("sheer-").and_then(|n| n.strip_suffix(".exe")).is_some_and(|n| Version::parse(n).is_some())
+}
+/// What the program in this file should be called. It has a number only because the name is taken.
+fn proper(exe: &Path) -> PathBuf {
+    if numbered(exe) {
+        exe.with_file_name("sheer.exe")
+    } else {
+        exe.into()
+    }
+}
+/// Whoever starts another version while one is running wants that one, be it newer or older. So it moves to where the other is, where
+/// Windows looks for it at the next start, and the other makes way. `true`: that goes on without this process.
+pub fn take_over(trial: bool) -> bool {
+    let me = exe();
+    let Some((pid, there)) = win::running().and_then(|pid| Some((pid, PathBuf::from(process_path(pid)?)))) else { return false };
+    if there == me || which(&there).is_none_or(|v| v == Version::own()) {
+        return false;
+    }
+    let exe = proper(&there);
+    let new = new(&exe);
+    // It cannot move to another disk while it is running, but it can be copied there.
+    let moved = std::fs::rename(&me, &new).or_else(|_| std::fs::copy(&me, &new).map(drop)).is_ok();
+    let swapped = moved && swap(&exe, &there, pid, &Version::own().to_string(), trial).is_ok();
+    if moved && !swapped && (me.exists() || std::fs::rename(&new, &me).is_err()) {
+        let _ = std::fs::remove_file(&new);
+    }
+    win::call(win::Call::Quit);
+    // Where nothing can be moved, this one goes on from its own place.
+    swapped || !guard::ended(pid, Duration::from_secs(10))
+}
 /// Right after an update the program before it still watches over this one, and Windows keeps the file of whatever is running.
-fn make_room(old: &Path, time: Duration) {
+/// It gets its number here if another one follows at once, before the one between them has come to it.
+fn make_room(old: &Path, time: Duration, which: impl Fn(&Path) -> Option<Version>) {
     let since = Instant::now();
-    while std::fs::remove_file(old).is_err() && old.exists() && since.elapsed() < time {
-        std::thread::sleep(Duration::from_millis(200));
+    while old.exists() && since.elapsed() < time {
+        // Nobody may write to a program that is running.
+        if std::fs::OpenOptions::new().write(true).open(old).is_ok() {
+            put_aside(old, which(old));
+        }
+        if old.exists() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }
 /// What a program answers to `--version`, if it does so within a moment.
@@ -163,7 +230,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
         smooth_platform::wins::end(pid);
     }
     let me = exe();
-    // smooth.old.exe → smooth.exe
+    // sheer.old.exe → sheer.exe
     let exe = me.with_extension("").with_extension("exe");
     if exe == me {
         return;
@@ -195,34 +262,79 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 mod tests {
     use super::*;
     #[test]
+    fn only_our_own_programs_have_a_version() {
+        assert_eq!(version("Sheer 1.2.0 (Smooth 0.6.0)"), Some(Version(1, 2, 0)));
+        assert_eq!(version(&smooth_core::says()), Some(Version::own()), "what this one says about itself");
+        for other in ["Smooth 0.6.0", "smooth 1.2.0", "", "1.2.0", "Sheer", "Sheer x", "Sheer 8 (Smooth 0.6.0)", "Sheers 1.2.0"] {
+            assert_eq!(version(other), None, "{other}");
+        }
+    }
+    #[test]
     fn names_of_the_files() {
-        let exe = Path::new(r"C:\Some.folder\smooth.exe");
-        assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
+        let exe = Path::new(r"C:\Some.folder\sheer.exe");
+        assert_eq!(new(exe), Path::new(r"C:\Some.folder\sheer.new.exe"));
         assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
+        assert_eq!(proper(&exe.with_file_name("Sheer-1.12.0.exe")), exe);
+        for name in ["sheer.exe", "sheer-test.exe", "sheer-12.exe", "bar-1.0.0.exe"] {
+            assert_eq!(proper(&exe.with_file_name(name)), exe.with_file_name(name));
+        }
+    }
+    #[test]
+    fn the_one_before_stays_under_its_number() {
+        let dir = std::env::temp_dir().join(format!("sheer-aside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("sheer.exe");
+        let names = || {
+            let mut n: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            n.sort();
+            n
+        };
+        for f in ["sheer.exe", "sheer-notes.exe", "sheer-0.7.0.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        // Twice the same, and something that does not say what it is.
+        for (version, n) in [(Some(Version(0, 8, 0)), 4), (Some(Version(0, 8, 0)), 4), (None, 4), (Some(Version(0, 9, 1)), 5)] {
+            std::fs::write(old(&exe), "the one before").unwrap();
+            put_aside(&old(&exe), version);
+            assert!(!old(&exe).exists() && names().len() == n, "{version:?}: {:?}", names());
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("sheer-0.8.0.exe")).unwrap(), "the one before");
+        std::fs::write(new(&exe), "x").unwrap();
+        clean_beside(&exe);
+        assert_eq!(names(), ["sheer-0.7.0.txt", "sheer-notes.exe", "sheer.exe"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// Two updates in a row: the second one waits for the watch of the first to end.
     #[test]
     fn waits_for_a_file_in_use() {
         use std::os::windows::fs::OpenOptionsExt;
-        let old = std::env::temp_dir().join(format!("smooth-room-{}.exe", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sheer-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("sheer.old.exe");
         std::fs::write(&old, "the one before").unwrap();
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
-        make_room(&old, Duration::from_millis(100));
+        make_room(&old, Duration::from_millis(100), |_| Some(Version(0, 8, 0)));
         assert!(old.exists());
         let t = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(held);
         });
-        make_room(&old, Duration::from_secs(20));
+        make_room(&old, Duration::from_secs(20), |_| Some(Version(0, 8, 0)));
         assert!(!old.exists());
         t.join().unwrap();
+        // It is not lost because the next one comes so soon, and something that is not ours does not stay in the way.
+        assert_eq!(std::fs::read_to_string(dir.join("sheer-0.8.0.exe")).unwrap(), "the one before");
+        std::fs::write(&old, "what else").unwrap();
+        make_room(&old, Duration::from_secs(20), |_| None);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// Something that is not the program must leave the running one alone.
     #[test]
     fn a_wrong_file_changes_nothing() {
         let dir = std::env::temp_dir().join(format!("smooth-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("smooth.exe");
+        let exe = dir.join("sheer.exe");
         std::fs::write(&exe, "the old one").unwrap();
         let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
         assert!(replace(&exe, b"not a program", &r, false).is_err());

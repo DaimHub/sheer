@@ -1,21 +1,26 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
+use smooth_core::claude::Job;
 use smooth_core::color::Color;
+use smooth_core::config::MailBox;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::mail::{domain, taken_by, Service};
+use smooth_core::memo::Memo;
 use smooth_core::removal::Remove;
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
-use smooth_platform::util::{data_dir, hwnd, thread, to_local};
+use smooth_platform::util::{always, data_dir, hwnd, thread, to_local};
+use smooth_platform::vault::{self, Secret};
 use smooth_platform::Post;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -26,7 +31,10 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
+    /// Time for the next step of what moves within a picture.
+    Beat,
     Sound(os::audio::Sound),
+    Heard(os::audio::Heard),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
@@ -36,6 +44,8 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
+    /// What is written in a picture that was copied.
+    Written(u64, String),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -49,12 +59,45 @@ pub enum Msg {
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
-    Recent(Vec<(String, String)>),
+    Recent(Vec<(String, String, i64)>),
+    /// Notes and notebooks, and the turn in which they were asked for.
+    Memos(u32, Vec<Memo>, Vec<String>),
+    /// This note is in the recycle bin, or `false` if it did not get there.
+    Recycled(PathBuf, bool),
+    /// Another folder for them.
+    MemoFolder(String),
+    /// Something has happened to a file from the internet.
+    Download(os::downloads::Event),
+    /// The files that have come last.
+    Downloaded(Vec<os::downloads::Got>),
+    /// This one is in the recycle bin, or `false` if it did not get there.
+    DownloadGone(PathBuf, bool),
+    /// Another folder for them.
+    DownloadFolder(String),
+    /// What the mailbox with this number has to tell.
+    Mail(u32, os::mail::Event),
+    /// Who runs the mailbox with this address, going by who takes in the letters for it.
+    MailService(String, Option<&'static Service>),
+    /// Whether this mailbox can be looked into. The number says which attempt it was.
+    MailTried(u32, MailBox, Result<(), os::mail::Trouble>),
+    /// What the phones have to tell. The number says since when they are switched on.
+    Phone(u32, smooth_phone::Event),
+    /// These are to go there.
+    PhoneFiles(Vec<String>),
+    /// What Discord has to tell. The number says since when we talk to it.
+    Discord(u32, os::discord::Event),
+    /// Another program that takes the place of the taskbar is there now, or no more.
+    Other(Option<&'static str>),
+    /// How small some windows can be made; nothing for those nobody may move.
+    Least(Vec<(isize, Option<[i32; 2]>)>),
+    /// The documents and folders some windows show: window, title, path.
+    Shows(Vec<(isize, String, String)>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
-    Github(Vec<(Date, u8, u32)>),
+    /// And whether every calendar could be fetched.
+    Events(Vec<Event>, bool),
+    Github(Option<Vec<(Date, u8, u32)>>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -63,6 +106,8 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// The sessions of Claude Code.
+    Claude(Vec<Job>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -96,9 +141,9 @@ impl Link {
     pub fn awake(&self) {
         self.woken.store(false, SeqCst);
     }
-    pub fn post<T: 'static>(&self, wrap: fn(T) -> Msg) -> Post<T> {
+    pub fn post<T: 'static>(&self, wrap: impl Fn(T) -> Msg + Send + Sync + 'static) -> Post<T> {
         let me = Mutex::new(self.clone());
-        Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
+        Arc::new(move |v| me.lock().unwrap_or_else(PoisonError::into_inner).send(wrap(v)))
     }
 }
 
@@ -110,8 +155,8 @@ impl Loader {
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..4 {
             let (rx, link) = (rx.clone(), link.clone());
-            thread("pictures", move || loop {
-                let Ok((key, window)) = rx.lock().unwrap().recv() else { return };
+            always("pictures", move || loop {
+                let Ok((key, window)) = rx.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
                 let p = crate::icons::load(&key, window);
                 link.send(Msg::Icon(key, p));
             });
@@ -135,7 +180,7 @@ pub struct Copied {
 pub fn clips(link: &Link) -> Sender<()> {
     let (tx, rx) = channel::<()>();
     let link = link.clone();
-    thread("clipboard", move || {
+    always("clipboard", move || {
         let mut sequence = 0;
         while rx.recv().is_ok() {
             // Of several in a row only the last is still there.
@@ -159,6 +204,18 @@ pub fn clips(link: &Link) -> Sender<()> {
         }
     });
     tx
+}
+/// Read what is written in these pictures, one after the other. Nobody waits for it, and the reader goes when it is done.
+pub fn read_pictures(link: &Link, all: Vec<(u64, String)>) {
+    let link = link.clone();
+    thread("written", move || {
+        let Some(r) = os::written::Reader::new() else { return };
+        for (id, path) in all {
+            // One that cannot be read is not tried again and again.
+            let text = os::image::load(&path, 0).and_then(|p| r.read(&p)).unwrap_or_default();
+            link.send(Msg::Written(id, text));
+        }
+    });
 }
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
@@ -205,7 +262,7 @@ pub struct StatsAsk {
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
-    thread("stats", move || {
+    always("stats", move || {
         let mut s = os::stats::Sampler::default();
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
@@ -223,6 +280,37 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
         }
     });
     tx
+}
+
+/// Tell when another program that takes the place of the taskbar starts, and when it is gone. `known`: who is there now.
+pub fn others(link: &Link, mut known: Option<&'static str>) {
+    /// So many looks without it. Before that it may only be starting again, after an update for instance.
+    const GONE: u32 = 5;
+    let link = link.clone();
+    always("others", move || {
+        let soon = Duration::from_secs(2);
+        let mut missed = 0;
+        std::thread::sleep(soon);
+        loop {
+            let there = crate::guard::others();
+            let now = there.map(|t| t.0);
+            missed = if now.is_none() && known.is_some() { missed + 1 } else { 0 };
+            if now != known && (now.is_some() || missed >= GONE) {
+                known = now;
+                link.send(Msg::Other(now));
+            }
+            match there {
+                // Windows tells when it is over.
+                Some((_, pid)) if crate::guard::outlast(pid) => {}
+                None if known.is_none() => {
+                    // Whoever starts shows a window sooner or later.
+                    os::wins::next_shown(60_000);
+                    std::thread::sleep(soon / 2);
+                }
+                _ => std::thread::sleep(soon),
+            }
+        }
+    });
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
@@ -285,9 +373,114 @@ pub fn describe(link: &Link, exe: String) {
         link.send(Msg::Name(exe, name));
     });
 }
+/// Read the notes in this folder.
+pub fn memos(link: &Link, turn: u32, dir: PathBuf) {
+    let link = link.clone();
+    thread("memos", move || {
+        let (all, books) = smooth_core::memo::read(&dir);
+        link.send(Msg::Memos(turn, all, books));
+    });
+}
+pub fn recycle(link: &Link, path: PathBuf, wrap: fn(PathBuf, bool) -> Msg) {
+    let link = link.clone();
+    thread("recycle", move || {
+        let gone = os::files::recycle(&path);
+        link.send(wrap(path, gone));
+    });
+}
+pub fn choose_folder(link: &Link, wrap: fn(String) -> Msg) {
+    let link = link.clone();
+    thread("folder", move || {
+        if let Some(f) = crate::pick::folder() {
+            link.send(wrap(f));
+        }
+    });
+}
+/// Fetch pictures, each to be kept under a name of its own.
+pub fn faces(link: &Link, all: Vec<(String, String)>) {
+    let link = link.clone();
+    thread("faces", move || {
+        for (name, address) in all {
+            let p = os::web::fetch(&address, 1 << 20, |_| {}).ok().and_then(|b| os::image::decode(&b, 128).ok());
+            link.send(Msg::Icon(name, p));
+        }
+    });
+}
+pub fn choose_files(link: &Link, wrap: fn(Vec<String>) -> Msg) {
+    let link = link.clone();
+    thread("files", move || link.send(wrap(crate::pick::files())));
+}
+/// Look which files have come into this folder last. Of those we know from elsewhere, the ones that are still there
+/// stay in the list.
+pub fn downloaded(link: &Link, dir: PathBuf, known: Vec<os::downloads::Got>) {
+    let link = link.clone();
+    thread("downloaded", move || link.send(Msg::Downloaded(os::downloads::recent(&dir, known, MOST))));
+}
+/// Ask who takes in the letters for this address.
+pub fn mail_service(link: &Link, address: String) {
+    let link = link.clone();
+    thread("mail service", move || {
+        let s = domain(&address).and_then(|d| taken_by(&os::mail::takers(d)));
+        link.send(Msg::MailService(address, s));
+    });
+}
+/// Try this password, and keep it if it is taken.
+pub fn try_mail(link: &Link, turn: u32, b: MailBox, a: os::mail::Account, key: Secret) {
+    let link = link.clone();
+    thread("try mail", move || {
+        let keep = |()| vault::keep(&os::mail::key_name(&a.address), &a.address, &key).map_err(|e| os::mail::Trouble::Not(e.message()));
+        let r = os::mail::try_key(&a, &key).and_then(keep);
+        link.send(Msg::MailTried(turn, b, r));
+    });
+}
+/// So many of them are listed.
+const MOST: usize = 40;
 pub fn recent(link: &Link) {
     let link = link.clone();
-    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+    thread("recent", move || link.send(Msg::Recent(os::apps::recent(4))));
+}
+/// What these windows show, by window and title; `true` for one of Explorer.
+pub fn shown(link: &Link, all: Vec<(isize, String, bool)>) {
+    let link = link.clone();
+    thread("shown", move || {
+        let folders = if all.iter().any(|w| w.2) { os::desk::folders() } else { vec![] };
+        let recent: Vec<_> = if all.iter().any(|w| !w.2) { os::apps::recent(40).into_iter().map(|r| (r.0, r.1)).collect() } else { vec![] };
+        let path = |h: isize, title: &str, explorer: bool| {
+            if explorer {
+                let tabs: Vec<_> = folders.iter().filter(|f| f.0 == h).map(|f| (f.1.clone(), f.2.clone())).collect();
+                smooth_core::desk::folder(title, &tabs)
+            } else {
+                smooth_core::desk::document(title, &recent)
+            }
+        };
+        link.send(Msg::Shows(all.into_iter().map(|(h, t, e)| (h, t.clone(), path(h, &t, e).unwrap_or_default())).collect()));
+    });
+}
+/// Ask these windows how small they can be made, by window and process.
+pub fn least(link: &Link, all: Vec<(isize, u32)>) {
+    let link = link.clone();
+    thread("least", move || {
+        // Whoever runs as administrator may move them all.
+        let above = os::wins::elevated(std::process::id());
+        let free = |pid| above || !os::wins::elevated(pid);
+        link.send(Msg::Least(all.into_iter().map(|(h, pid)| (h, free(pid).then(|| os::tiles::least(h)))).collect()));
+    });
+}
+/// Open what a window showed, or just its app. `pages`: it is a browser that can open its last pages.
+pub fn reopen(s: &smooth_core::desk::Seat, pages: bool) {
+    use os::{apps, util};
+    // What is gone would only bring up a message of Windows.
+    if !s.open.is_empty() && std::path::Path::new(&s.open).exists() {
+        let quoted = format!("\"{}\"", s.open);
+        let folder = std::path::Path::new(&s.open).is_dir();
+        // With the program it was open in, if that is one that takes files.
+        if folder && util::open_beside(&s.open) || !folder && (apps::launch_with(&s.app, &quoted) || util::open(&s.open)) {
+            return;
+        }
+    }
+    if !(pages && apps::launch_with(&s.app, smooth_core::desk::PAGES_AGAIN)) {
+        apps::launch(&s.app, false);
+    }
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
@@ -318,7 +511,7 @@ pub fn files(link: &Link, query: String) {
 
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
+        "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability,apparent_temperature,relative_humidity_2m,wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
         t.lat, t.lon
     );
     let link = link.clone();
@@ -338,7 +531,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
+        let (mut all, mut fetched) = (vec![], true);
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
@@ -346,15 +539,18 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                     let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
                     t
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+                _ => {
+                    fetched = false;
+                    std::fs::read_to_string(&copy).unwrap_or_default()
+                }
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(all, fetched));
     });
 }
-fn hash(s: &str) -> u64 {
+pub fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 pub fn github(link: &Link, user: &str) {
@@ -364,9 +560,7 @@ pub fn github(link: &Link, user: &str) {
     let url = format!("https://github.com/users/{user}/contributions");
     let link = link.clone();
     thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(feeds::contributions(&t)));
-        }
+        link.send(Msg::Github(os::web::get(&url).ok().map(|t| feeds::contributions(&t))));
     });
 }
 
@@ -374,7 +568,7 @@ pub fn github(link: &Link, user: &str) {
 pub fn claude_file() -> PathBuf {
     data_dir().join("claude.json")
 }
-fn age(p: &std::path::Path) -> Option<i64> {
+pub fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 /// What the search for limits came upon.
@@ -403,6 +597,10 @@ pub fn agents(link: &Link) {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
     });
+}
+pub fn claude(link: &Link) {
+    let link = link.clone();
+    thread("claude", move || link.send(Msg::Claude(crate::claude::jobs())));
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
@@ -465,12 +663,23 @@ fn fetched(url: &str) -> String {
     text
 }
 type Dated = (std::time::SystemTime, PathBuf);
-/// In the folder of the Claude app: there is one for each edition of it.
+/// In the folder of the Claude app: there is one for each edition of it, including MSIX packages.
 fn claude_app_file() -> Option<Dated> {
-    const NAME: &str = "plan-usage-history.json";
     let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
-    let editions = std::fs::read_dir(dir("LOCALAPPDATA")?.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path());
-    let files = editions.chain(dir("APPDATA").map(|d| d.join("Claude"))).map(|d| d.join(NAME));
+    claude_app_file_in(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref())
+}
+fn claude_app_file_in(local: Option<&std::path::Path>, roaming: Option<&std::path::Path>) -> Option<Dated> {
+    const NAME: &str = "plan-usage-history.json";
+    let editions = local.into_iter().flat_map(|d| std::fs::read_dir(d.join("Claude-Data")).into_iter().flatten().flatten().map(|e| e.path()));
+    let msix = local.into_iter().flat_map(|d| {
+        std::fs::read_dir(d.join("Packages"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with("claude_"))
+            .map(|e| e.path().join(r"LocalCache\Roaming\Claude"))
+    });
+    let files = editions.chain(msix).chain(roaming.map(|d| d.join("Claude"))).map(|d| d.join(NAME));
     files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).max_by_key(|f| f.0)
 }
 fn claude_app(f: Dated) -> Option<Plan> {
@@ -536,4 +745,35 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_app_file_finds_msix_and_picks_newest() {
+        let base = std::env::temp_dir().join(format!("smooth-claude-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let local = base.join("Local");
+        let roaming = base.join("Roaming");
+        let old = roaming.join("Claude");
+        let msix = local.join("Packages").join("Claude_pzs8sxrjxfjjc").join("LocalCache").join("Roaming").join("Claude");
+        let other = local.join("Packages").join("Other_abc").join("LocalCache").join("Roaming").join("Claude");
+        for d in [&old, &msix, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(old.join("plan-usage-history.json"), "{}").unwrap();
+        // Ensure a distinct newer timestamp for the MSIX file.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let expected = msix.join("plan-usage-history.json");
+        std::fs::write(&expected, "{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(other.join("plan-usage-history.json"), "{}").unwrap();
+
+        let found = claude_app_file_in(Some(&local), Some(&roaming)).map(|(_, p)| p);
+        assert_eq!(found, Some(expected));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

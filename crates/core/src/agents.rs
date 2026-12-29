@@ -1,5 +1,6 @@
 //! What the agents of T3 Code are doing, worked out from its own records.
 use crate::config::Agents;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One thread the way T3 Code keeps it. What does not apply is empty.
@@ -21,9 +22,10 @@ pub struct Row {
     pub background: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// Stopped by the user, or never started.
+    #[default]
     Idle,
     Working,
     /// It has asked something.

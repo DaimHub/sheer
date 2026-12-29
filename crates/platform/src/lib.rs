@@ -5,23 +5,35 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
+pub mod beat;
+pub mod calls;
 pub mod clipboard;
+pub mod desk;
+pub mod discord;
+pub mod downloads;
 pub mod files;
+pub mod float;
+pub mod glide;
 pub mod image;
 pub mod keys;
+pub mod mail;
 pub mod media;
 pub mod net;
 pub mod notify;
+pub mod pointer;
 pub mod power;
 pub mod privacy;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;
+pub mod tiles;
 pub mod tray;
 pub mod util;
+pub mod vault;
 pub mod wallpaper;
 pub mod web;
 pub mod wins;
+pub mod written;
 
 use std::sync::Arc;
 

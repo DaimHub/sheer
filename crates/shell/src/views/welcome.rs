@@ -19,11 +19,11 @@ pub fn draw(ui: &mut Ui, step: u8) {
     let next = foot.cut_right(140.0);
     match step {
         0 => {
-            mark(ui, rect(a.x, a.y, 44.0, 44.0));
+            mark(ui.p, &c, None, rect(a.x, a.y, 44.0, 44.0));
             a.cut_top(62.0);
-            ui.text(&tr("This is {}").replace("{}", smooth_core::APP), a.cut_top(36.0), 26.0, 600, c.text);
+            ui.text(&tr("This is {}").replace("{}", smooth_core::APP), a.cut_top(36.0), 24.0, 600, c.text);
             a.cut_top(6.0);
-            let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
+            let h = ui.para(tr("A bar of glass in place of the taskbar. Your music, your mails, your phone and your windows are one click away."), a, 14.0, c.dim);
             a.cut_top(h + 20.0);
             for (gl, t) in [
                 (g::KEYBOARD, tr("The Windows key opens Start and search")),
@@ -33,13 +33,13 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 let mut r = a.cut_top(30.0);
                 ui.p.icon(gl, r.cut_left(20.0), 15.0, c.accent);
                 r.cut_left(12.0);
-                ui.text(t, r, 13.5, 400, c.text);
+                ui.text(t, r, 14.0, 400, c.text);
             }
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(1)));
         }
         1 => {
             head(ui, &mut a, tr("How should it look?"), tr("You can change all of this later in settings."));
-            ui.text(tr("Theme"), a.cut_top(26.0), 12.5, 600, c.dim);
+            ui.text(tr("Theme"), a.cut_top(26.0), 13.0, 600, c.dim);
             let t = st.cfg.look.theme;
             let set = |t: Theme| Act::Set(Rc::new(move |c| c.look.theme = t));
             ui.segments(
@@ -47,9 +47,9 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 &[(tr("Dark").into(), t == Theme::Dark, set(Theme::Dark)), (tr("Light").into(), t == Theme::Light, set(Theme::Light)), (tr("Like Windows").into(), t == Theme::Auto, set(Theme::Auto))],
             );
             a.cut_top(14.0);
-            ui.text(tr("Place on the screen"), a.cut_top(26.0), 12.5, 600, c.dim);
-            let e = st.cfg.bar.edge;
-            let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
+            ui.text(tr("Place on the screen"), a.cut_top(26.0), 13.0, 600, c.dim);
+            let (e, beside) = (st.edge(), st.other.is_some());
+            let set = |e: Edge| Act::Set(Rc::new(move |c| *if beside { &mut c.bar.beside } else { &mut c.bar.edge } = e));
             ui.segments(a.cut_top(42.0), &[(tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)), (tr("Top").into(), e == Edge::Top, set(Edge::Top))]);
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
@@ -71,9 +71,9 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 ui.card(r);
                 let pad = 16.0;
                 let q = r.inset(pad, 0.0);
-                ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
+                ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 14.0, 600, c.text);
                 ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
-                ui.toggle(r, pad, 16.0, on, t, act);
+                ui.toggle(r, pad, CORNER, on, t, act);
             }
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
             ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
@@ -82,14 +82,6 @@ pub fn draw(ui: &mut Ui, step: u8) {
 }
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(title, a.cut_top(36.0), 24.0, 600, ui.c.text);
-    ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
+    ui.text(sub, a.cut_top(24.0), 14.0, 400, ui.c.dim);
     a.cut_top(18.0);
-}
-/// The mark of the app: four drops around a point.
-pub fn mark(ui: &Ui, r: Rect) {
-    let c = ui.c;
-    let (s, gap) = (r.w * 0.46, r.w * 0.08);
-    for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
-    }
 }

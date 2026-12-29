@@ -73,6 +73,8 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+    /// Claude Code has said something, see `claude`.
+    Claude = 3,
 }
 
 thread_local! {
@@ -105,6 +107,16 @@ pub fn push(e: Ev) {
         }
     }
 }
+/// Hand out what is waiting, for `measure`. The compositor sends what was changed on the way.
+pub fn pump() {
+    unsafe {
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
 pub fn next() -> Option<Ev> {
     let e = QUEUE.with_borrow_mut(|q| q.pop_front());
     if e.is_none() {
@@ -124,7 +136,7 @@ pub fn text_cursor(on: bool) {
 }
 
 fn call_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
+    unsafe { RegisterWindowMessageW(w!("SheerShellCall")) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -263,7 +275,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => {
+                // Everybody ends now, so nobody loses anything by it.
+                smooth_platform::pointer::give_back();
+                smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+            }
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -276,21 +292,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => push(Ev::Call([Call::Quit, Call::Claude].into_iter().find(|c| w.0 == *c as usize).unwrap_or(Call::Show))),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
-const HOST: PCWSTR = w!("SmoothShellHost");
+pub const CLASS: PCWSTR = w!("SheerShell");
+const HOST: PCWSTR = w!("SheerShellHost");
+/// Its windows only show something. Whatever happens to them, nobody needs to hear of it.
+const DEAF: PCWSTR = w!("SheerShellLine");
 
 pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
-        for name in [CLASS, HOST] {
+        unsafe extern "system" fn deaf(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        for name in [CLASS, HOST, DEAF] {
+            let proc = if name == DEAF { deaf } else { proc };
             let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
@@ -330,17 +352,32 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
         let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, 1, 1, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
         SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
-        for h in [show, input] {
-            // They cover the whole screen, but are not a program in full screen. Without this mark Windows takes them for one,
-            // turns on "do not disturb" by itself, and notifications arrive without a sound.
-            let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
-            let on = BOOL(1);
-            use windows::Win32::Graphics::Dwm::*;
-            let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
-            // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
-            let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
-        }
+        [show, input].into_iter().for_each(|h| no_program(h));
         Ok((id(show), id(input)))
+    }
+}
+/// It covers the whole screen, but is not a program in full screen.
+unsafe fn no_program(h: HWND) {
+    use windows::Win32::Graphics::Dwm::*;
+    unsafe {
+        // Without this mark Windows takes it for one, turns on "do not disturb" by itself, and notifications arrive without
+        // a sound.
+        let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        let on = BOOL(1);
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
+        // It does not show up in Win+Tab, and "show desktop" leaves it alone.
+        let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+    }
+}
+/// A window that only shows things, among those of other programs. It lets every click through, and is hidden at first.
+pub fn clear([x, y, w, h]: [i32; 4]) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let show = CreateWindowExW(style, DEAF, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
+        no_program(show);
+        Ok(id(show))
     }
 }
 /// Move and resize a window without activating or redrawing it.
@@ -484,7 +521,13 @@ pub fn cancel_ime(h: isize) {
 
 /// Whether an instance is running and has come far enough to be spoken to.
 pub fn there() -> bool {
-    unsafe { FindWindowW(HOST, &home()).is_ok() }
+    running().is_some()
+}
+/// The process of that instance.
+pub fn running() -> Option<u32> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(FindWindowW(HOST, &home()).ok()?, Some(&mut pid)) };
+    Some(pid)
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {

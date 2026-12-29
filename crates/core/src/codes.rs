@@ -7,6 +7,7 @@ const HINTS: &[&str] = &[
     "one time",
     "passcode",
     "verification",
+    "vérif",
     "verify",
     "login",
     "log in",
@@ -77,6 +78,30 @@ fn said_to_be(before: &str, after: &str) -> bool {
     }
     let before = before.trim_end().to_lowercase();
     [":", "：", " is", " to", "是", "为", "為", "は"].iter().any(|s| before.strip_suffix(s).is_some_and(|b| NAMES.iter().any(|n| b.trim_end().ends_with(n))))
+}
+
+/// Further down in a letter than this there is only small print.
+const LINES: usize = 40;
+
+/// Does this subject belong to a letter with a code in it?
+pub fn promised(subject: &str) -> bool {
+    const OTHERS: [&str; 9] = ["promo", "%", "postal", "source", "review", "discount", "réduction", "cadeau", "gift"];
+    let low = subject.to_lowercase();
+    HINTS.iter().any(|h| low.contains(h)) && !OTHERS.iter().any(|o| low.contains(o))
+}
+/// The code in a letter. There is much more in one that looks like a code, so its subject has to be about one, and
+/// it stands in a line that says so, or has a line to itself.
+pub fn in_letter<'a>(subject: &str, lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    promised(subject).then(|| lines.take(LINES).find_map(|l| alone(l).or_else(|| find(l)))).flatten()
+}
+/// `482913`, `482 913`, `4 8 2 9 1 3` and `G-482913`, but no dates and no telephone numbers.
+fn alone(line: &str) -> Option<String> {
+    let line = line.trim().trim_end_matches('.');
+    let line = line.strip_prefix(|c: char| c.is_ascii_uppercase()).and_then(|l| l.strip_prefix('-')).unwrap_or(line);
+    let parts: Vec<&str> = line.split([' ', '-', '\u{a0}', '\u{202f}']).collect();
+    let whole = parts.concat();
+    let same = parts.iter().all(|p| p.len() == parts[0].len());
+    (same && whole.contains(|c: char| c.is_ascii_digit()) && plausible(&whole) && !like_a_year(&whole)).then_some(whole)
 }
 
 pub fn find(text: &str) -> Option<String> {
@@ -188,6 +213,21 @@ mod tests {
         // A date after the code does not make it one.
         assert_eq!(find("Login code 482913 24-12-2026 14:30").as_deref(), Some("482913"));
         assert_eq!(find("Login code 482 913, valid until 24.12.2026").as_deref(), Some("482913"));
+    }
+    #[test]
+    fn a_code_in_a_letter() {
+        let found = |subject: &str, text: &str| in_letter(subject, text.lines());
+        for t in ["Bonjour,\n\n482913\n\nIl expire dans 10 minutes.", "Hello,\n482 913", "4 8 2 9 1 3", "G-482913", "Votre code est 482913.", "10.12.2026\n24-12-2026\n482-913"] {
+            assert_eq!(found("Votre code de connexion", t).as_deref(), Some("482913"), "{t}");
+        }
+        assert_eq!(found("Vérifiez votre adresse", "7KQ2XM").as_deref(), Some("7KQ2XM"));
+        // An address, a date, a telephone number, a year, and words that are no code.
+        for t in ["1600 Main Street, Springfield 94043", "2026-12-28", "28 12 2026", "01 23 45 67 89", "2026", "WELCOME", ""] {
+            assert_eq!(found("New login to your account", t), None, "{t}");
+        }
+        assert_eq!(found("Facture 2026", "482913"), None);
+        assert_eq!(found("Votre code promo de Noël", "NOEL2026"), None);
+        assert_eq!(found("Votre code", &("Bla bla\n".repeat(50) + "482913")), None);
     }
     #[test]
     fn ignores() {
