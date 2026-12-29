@@ -61,6 +61,11 @@ fn spawn(how: &str, pid: u32, trial: bool, fell: u32) {
         let _ = Command::new(exe).args([how, &pid.to_string()]).args(trial.then_some("--try")).env(FELL, fell.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
 }
+/// Whether a guard has started this one. If a copy is there already, nobody asked for a second one, or for its settings: an update
+/// ends the old version, and its guard may take that for a crash.
+pub fn sent() -> bool {
+    std::env::var_os(FELL).is_some()
+}
 /// How often it has fallen, as whoever started this process says.
 fn fell() -> u32 {
     std::env::var(FELL).ok().and_then(|n| n.parse().ok()).unwrap_or(0)

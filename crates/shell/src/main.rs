@@ -122,6 +122,9 @@ fn run(trial: bool) {
     }
     let since = Instant::now();
     while !guard::alone() {
+        if guard::sent() {
+            return;
+        }
         // The other copy may be about to end. Then this one takes its place.
         match win::call(win::Call::Show) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
