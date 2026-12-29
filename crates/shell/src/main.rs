@@ -68,7 +68,7 @@ fn main() {
     let end = |r: windows::core::Result<()>| {
         if let Err(e) = r {
             install::failed(&e);
-            std::process::exit(1);
+            util::end(1);
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -78,13 +78,13 @@ fn main() {
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
-                std::process::exit(1);
+                util::end(1);
             }
         }
         "--measure" => {
             if let Err(e) = measure::run(&args[1..]) {
                 eprintln!("{e}");
-                std::process::exit(1);
+                util::end(1);
             }
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try"),
@@ -107,9 +107,10 @@ fn main() {
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
-            std::process::exit(2);
+            util::end(2);
         }
     }
+    util::end(0)
 }
 
 fn run(trial: bool) {
@@ -149,11 +150,11 @@ fn run(trial: bool) {
         Ok(Err(e)) => {
             guard::give_back(PATIENCE);
             install::failed(&e);
-            std::process::exit(1);
+            util::end(1);
         }
         Err(_) => {
             guard::give_back(PATIENCE);
-            std::process::exit(guard::PANIC as i32);
+            util::end(guard::PANIC as i32);
         }
     }
 }

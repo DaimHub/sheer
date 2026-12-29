@@ -57,6 +57,17 @@ fn only_fixed_limits_are_clamped() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The ordinary end of a process is a crash where pictures are kept. `util::end` is the one that is safe.
+#[test]
+fn there_is_one_way_to_end() {
+    let (mut safe, mut bad) = (0, vec![]);
+    for (name, s) in code() {
+        safe += s.matches("util::end(").count();
+        bad.extend(s.match_indices("process::exit(").map(|(i, _)| format!("{name}:{}", s[..i].lines().count())));
+    }
+    assert!(safe > 5 && bad.is_empty(), "{safe} {bad:#?}");
+}
+
 /// The signs come from the icon font of Windows. `signs.txt` has what is in it, by
 /// https://learn.microsoft.com/windows/apps/design/iconography/segoe-fluent-icons-font. Anything else is an empty box.
 #[test]

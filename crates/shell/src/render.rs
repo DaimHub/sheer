@@ -99,7 +99,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
-            std::process::exit(2);
+            os::util::end(2);
         };
         // How high the status bar is, and how much colour that has and its islands.
         let part = |f: &str| val(f).and_then(|v| v.parse::<f32>().ok());
@@ -184,7 +184,7 @@ fn same<'a>(gfx: &Gfx, demo: impl Fn() -> State, names: impl Iterator<Item = &'a
         }
     }
     eprintln!("{views} views, {wrong} wrong, {} % painted", done * 100 / all.max(1));
-    std::process::exit((wrong > 0) as i32)
+    os::util::end((wrong > 0) as i32)
 }
 
 /// Everything there is, all at once, for `measure`.

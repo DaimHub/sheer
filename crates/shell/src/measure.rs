@@ -189,13 +189,13 @@ pub fn run(args: &[String]) -> Result<()> {
             fill(&mut a);
             if let Err(e) = crate::storm::run(&mut a, &panels(), n, seed, &to) {
                 eprintln!("{e}");
-                std::process::exit(1);
+                util::end(1);
             }
         }
         _ => eprintln!("--measure start|floor|views|search|change|cold|rest|grow file [n], or storm file [n] [seed]"),
     }
     // Nothing of it is to be kept.
-    std::process::exit(0)
+    util::end(0)
 }
 
 /// Nothing happens for so many seconds, once everything has calmed down.
@@ -216,7 +216,7 @@ fn rest(to: &str, seconds: u64) {
     r.line("rest memory", "MB", vec![own]);
     r.line("rest memory in use", "MB", vec![used]);
     r.write(to, true);
-    std::process::exit(0);
+    util::end(0);
 }
 
 /// All that can be opened, with something in it.

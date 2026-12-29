@@ -298,6 +298,17 @@ pub fn foreground(w: HWND) {
     }
 }
 
+/// End this process, once everything is saved and given back. Nothing may be tidied up after that: in the ordinary way Windows stops
+/// the other threads first, and then lets go what this one has kept. Direct2D and Direct3D want their own threads for that, and
+/// without them it is a crash, after which the guard starts the program again.
+pub fn end(code: i32) -> ! {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::abort()
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
