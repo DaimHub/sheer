@@ -196,14 +196,14 @@ struct Seen {
 }
 
 /// `comma` as in `calc`. `american`: a length without a second unit is wanted in feet and miles, for others it is the other way round.
-pub fn read(text: &str, comma: bool, american: bool) -> Option<Answer> {
+pub fn read(text: &str, comma: bool, points: bool, american: bool) -> Option<Answer> {
     let text = text.trim().trim_start_matches('=').trim_start().trim_end_matches(['?', '？', ' ', 'に']);
     // It begins with a number, and nobody types a long one.
     if !text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '(' | '.' | ',')) || text.chars().nth(80).is_some() {
         return None;
     }
     let words = i18n::words();
-    let (value, from, rest) = source(text, comma, &words)?;
+    let (value, from, rest) = source(text, comma, points, &words)?;
     let to = match target(rest.trim_start(), &words) {
         Target::Is(to) => to,
         // Not said, or not typed to its end.
@@ -223,7 +223,7 @@ pub fn read(text: &str, comma: bool, american: bool) -> Option<Answer> {
         return None;
     }
     let is = if from.kind == Heat { (is * 100.0).round() / 100.0 } else { round(is) };
-    let number = calc::show_in(is, comma);
+    let number = calc::show(is, comma);
     if number == "0" && base != 0.0 && from.kind != Heat {
         return None;
     }
@@ -280,14 +280,14 @@ fn round(v: f64) -> f64 {
 }
 
 /// What is to be converted: its value, its unit, and what stands behind it. `5 ft 7 in` and `3h20` are one length and one time.
-fn source<'a>(text: &'a str, comma: bool, words: &[&'static Words]) -> Option<(f64, &'static Unit, &'a str)> {
+fn source<'a>(text: &'a str, comma: bool, points: bool, words: &[&'static Words]) -> Option<(f64, &'static Unit, &'a str)> {
     let mut before = ' ';
     let mut found = None;
     for (i, c) in text.char_indices() {
         // A unit begins where no word goes on.
         if i > 0 && !before.is_alphabetic() && !c.is_ascii_digit() && !c.is_whitespace() {
             if let Some(seen) = at_start(&text[i..], words) {
-                if let Some(v) = calc::value(&text[..i], comma) {
+                if let Some(v) = calc::value(&text[..i], comma, points) {
                     found = Some((v, seen, i + seen.len));
                     break;
                 }
@@ -306,7 +306,7 @@ fn source<'a>(text: &'a str, comma: bool, words: &[&'static Words]) -> Option<(f
         if !on.starts_with(|c: char| c.is_ascii_digit()) {
             break;
         }
-        let v = calc::value(&on[..digits], comma)?;
+        let v = calc::value(&on[..digits], comma, points)?;
         let behind = on[digits..].trim_start();
         let next = at_start(behind, words).filter(|s| s.unit.kind == unit.kind);
         // Without a unit of its own it is the next smaller one: `3h20`, `5'7`.
@@ -447,7 +447,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn shown(text: &str) -> String {
-        read(text, false, false).map(|a| a.shown).unwrap_or_default()
+        read(text, false, false, false).map(|a| a.shown).unwrap_or_default()
     }
     #[test]
     fn as_people_type_it() {
@@ -512,17 +512,18 @@ mod tests {
             ("1 mm in km", "0.000001 km"),
             ("1 km in mm", "1000000 mm"),
             ("1609344 mm in m", "1609.34 m"),
+            ("5e3 m in km", "5 km"),
         ] {
             assert_eq!(shown(typed), is, "{typed}");
         }
-        let comma = |t: &str| read(t, true, false).map(|a| (a.shown, a.number)).unwrap_or_default();
+        let comma = |t: &str| read(t, true, true, false).map(|a| (a.shown, a.number)).unwrap_or_default();
         assert_eq!(comma("1,5 km en m"), ("1500 m".into(), "1500".into()));
         assert_eq!(comma("5 mi en km"), ("8,04672 km".into(), "8,04672".into()));
         assert_eq!(comma("200 min en h"), ("3h 20m".into(), "3,33333".into()));
     }
     #[test]
     fn without_a_second_unit_it_is_the_other_way_of_measuring() {
-        let both = |t: &str| [false, true].map(|american| read(t, false, american).map(|a| a.shown).unwrap_or_default());
+        let both = |t: &str| [false, true].map(|american| read(t, false, false, american).map(|a| a.shown).unwrap_or_default());
         for (typed, metric, american) in [
             ("5 mi", "8.04672 km", ""),
             ("5 km", "", "3.10686 mi"),
@@ -568,7 +569,6 @@ mod tests {
             "5 mi in kmz",
             "c++",
             "5 c#",
-            "5e3 m in km",
             "2026",
             "28/12",
             "5 apples in kg",
@@ -620,9 +620,9 @@ mod tests {
                 let (over, back) = (b.turn.out_of_base(a.turn.into_base(v)), |x: f64| a.turn.out_of_base(b.turn.into_base(x)));
                 assert!((back(over) - v).abs() < v.abs() * 1e-9 + 1e-9, "{v} {} in {}", a.sign, b.sign);
                 let names = |u: &'static Unit| std::iter::once(u.sign).chain(u.signs.split('|')).chain(u.words.split('|')).filter(|n| !n.is_empty());
-                let first = read(&format!("12 {} in {}", a.sign, b.sign), false, false);
+                let first = read(&format!("12 {} in {}", a.sign, b.sign), false, false, false);
                 for (x, y) in names(a).map(|x| (x, b.sign)).chain(names(b).map(|y| (a.sign, y))) {
-                    let again = read(&format!("12 {x} in {y}"), false, false);
+                    let again = read(&format!("12 {x} in {y}"), false, false, false);
                     assert_eq!(again.map(|a| a.number), first.clone().map(|a| a.number), "{x} in {y}");
                 }
             }
@@ -633,7 +633,7 @@ mod tests {
         for (v, is) in
             [(8.04672, "8.04672"), (1609344.4, "1609344"), (0.0006213711922, "0.000621371"), (-22.222222, "-22.2222"), (999999.7, "1000000"), (99999.96, "100000"), (1.0 / 3.0, "0.333333"), (0.0, "0")]
         {
-            assert_eq!(calc::show(round(v)), is, "{v}");
+            assert_eq!(calc::show(round(v), false), is, "{v}");
         }
     }
 }

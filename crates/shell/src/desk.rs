@@ -42,8 +42,8 @@ impl App {
     /// Call when everything else is there.
     pub fn begin_desk(&mut self) {
         let d = &mut self.st.desks;
-        d.kept = store::load(&file("desk.json"));
-        d.spaces = store::load(&file("spaces.json"));
+        d.kept = store::load(&file(crate::app::DESK));
+        d.spaces = store::load(&file(crate::app::SPACES));
         d.spaces.sort_by_key(|s| s.slot);
         if d.kept.begin(os::logon()) {
             self.unsaved.desk = true;

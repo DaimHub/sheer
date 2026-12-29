@@ -12,7 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUSTFLAGS: -Dwarnings
+  # These replace the flags in .cargo/config.toml, so what is there is here too.
+  RUSTFLAGS: -Dwarnings -Ctarget-feature=+crt-static
 
 jobs:
   check:
@@ -40,13 +41,22 @@ jobs:
           exit 1
 
   release:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: cargo build --release --locked -p smooth-shell
       - run: target\release\sheer.exe --version
+      - name: It starts on a fresh Windows, without the Visual C++ runtime
+        shell: bash
+        run: "! grep -aqi vcruntime140 target/release/sheer.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: sheer-x64
+          name: sheer-${{ matrix.arch }}
           path: target/release/sheer.exe

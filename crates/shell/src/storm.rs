@@ -134,7 +134,7 @@ fn step(a: &mut App, lot: &mut Lot, panels: &[(&'static str, What)]) -> String {
         58..64 => {
             let Some((h, x, y, name)) = spot(a, lot) else { return "nothing to turn".into() };
             let by = (lot.below(9) as i32 - 4) * 120;
-            a.input(Ev::Wheel(h, x, y, by));
+            a.input(Ev::Wheel(h, crate::win::Wheel { delta: by, fine: false }, x, y));
             format!("wheel {by} {x} {y} {name}")
         }
         64..72 => {

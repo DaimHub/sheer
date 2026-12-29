@@ -27,6 +27,8 @@ pub enum Does {
     Quick,
     Notifications,
     Tray,
+    /// The tools of the system, as Windows has them behind the right button of its own start button.
+    System,
     Clips,
     Sound,
     /// An app on the bar, by its number.
@@ -215,12 +217,13 @@ fn number(name: &str) -> Option<u16> {
 }
 
 impl Does {
-    pub const ALL: [Does; 23] = [
+    pub const ALL: [Does; 24] = [
         Does::Start,
         Does::Search,
         Does::Quick,
         Does::Notifications,
         Does::Tray,
+        Does::System,
         Does::Clips,
         Does::Sound,
         Does::App,
@@ -248,6 +251,7 @@ impl Does {
             Does::Quick => "quick",
             Does::Notifications => "notifications",
             Does::Tray => "tray",
+            Does::System => "system",
             Does::Clips => "clips",
             Does::Sound => "sound",
             Does::App => "app",
@@ -285,6 +289,7 @@ impl Does {
             Does::Quick => letter(WIN, b'A'),
             Does::Notifications => letter(WIN, b'N'),
             Does::Tray => letter(WIN, b'B'),
+            Does::System => letter(WIN, b'X'),
             Does::Clips => letter(WIN, b'V'),
             Does::Sound => letter(held(true, true, false, false), b'V'),
             Does::App => letter(WIN, b'1'),
@@ -334,7 +339,7 @@ impl Config {
             return own.into_iter().collect();
         }
         let on = match d {
-            Does::Start | Does::Search | Does::Quick | Does::Tray | Does::Sound | Does::App | Does::NewWindow => self.general.win_key,
+            Does::Start | Does::Search | Does::Quick | Does::Tray | Does::System | Does::Sound | Does::App | Does::NewWindow => self.general.win_key,
             Does::Notifications => self.general.win_key && self.home.notifications,
             // The list of Windows does the job when ours has nothing to show.
             Does::Clips => self.feeds.clipboard,

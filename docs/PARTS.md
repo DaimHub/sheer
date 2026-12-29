@@ -5,7 +5,7 @@ The [guide](GUIDE.md) says what there is, [DESIGN.md](DESIGN.md) which rules hol
 ## How the glass is made
 
 `crates/shapes/src/color.rs` mixes the colours, `crates/compose/src/glass.rs` lays them over what is behind.
-`crates/shell/src/views/mod.rs` knows which subject has which bright colour (`own_hue`), and `crates/shell/src/ui.rs` has the
+`crates/shell/src/views/mod.rs` knows which colour each subject has for those who want one for each panel (`own_hue`), and `crates/shell/src/ui.rs` has the
 corners.
 
 - Frosted glass takes light away from what it blurs, and the less colour is in the glass, the more. So white text can be read
@@ -13,9 +13,8 @@ corners.
 - Nothing can be taken from what is behind see-through glass. So a panel of it always keeps three quarters of its colour
   (`Look::CLEAR_LEAST`), and has no shadow. On the bars its text and signs get a thin one below seven tenths, which is stronger
   the more shines through. That is the only shadow there is.
-- In the light theme a bright colour is made darker for words and lines, until they can be read on white. Surfaces of that
-  colour stay bright, and what is written on them is dark.
-- Where a bar or a ring turns yellow and red by itself, the bright colour is never one of these.
+- There is one accent, for words, signs and surfaces alike (`Palette::accent`), and none at all is the start: then it is as bright as
+  the text. In the light theme it is made darker until it can be read on white, and what lies on it is white.
 - In `config.toml` the section `look` has `glass` (`live`, `clear`, `wallpaper` or `solid`), `tint` (how much colour the glass
   of the bar has, from 0 to 1), `panels` (the same for everything that opens), `glass_colour` (`#rrggbb`, `accent`, or empty
   for none) and `accent` (`neutral`, `panels` for one each, `windows`, `#rrggbb`, or empty for the colour of the wallpaper).
@@ -231,8 +230,8 @@ its pages in one place, so it can only be turned up or down as a whole.
 `sheer --render home out.png fr` draws *Home* into a file, with `light` in the light theme and with `scale=1.5` larger.
 `glass=clear`, `tint=0.5`, `panels=0.5`, `glass_colour=#2c1d4a` and `accent=#ffb04a` are what they are in the settings,
 and `wall=picture.png` is what lies behind. Without a name it is the whole bar; `bar-calm`,
-`bar-status` and `bar-both` are the bar with the status bar, or that alone, and `toast` is a message away from it. `start-all`
-and `start-choose` are the other sides of `start`, `settings-found` is the search in the settings, and `settings-hidden` has a bar that hides. For the last session there is `desk`; `desk-new`, `desk-space`, `desk-delete`, `desk-run`,
+`bar-status` and `bar-both` are the bar with the status bar, or that alone, and `toast` is a message away from it. `start-choose`
+is the other side of `start`, `settings-found` is the search in the settings, and `settings-hidden` has a bar that hides. For the last session there is `desk`; `desk-new`, `desk-space`, `desk-delete`, `desk-run`,
 `desk-none`, `home-desk`, `pill-desk` and `pill-offer` are the other states, and for shared screens `tiles`, `tiles-on`,
 `tiles-wide`, `tiles-none` and `pill-tiles`. For what is to be done there are `home-todo`, `todo-write`, `todo-day`,
 `todo-find`, `menu-todo`, `menu-repeat`, `pill-due`, `pill-dues` and `pill-todo`. For notes: `memos`, `memos-new`,

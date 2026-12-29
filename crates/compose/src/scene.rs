@@ -2,7 +2,7 @@
 //! of it is not on screen yet. Only that is drawn, and mostly it is nothing.
 use crate::gfx::Gfx;
 use crate::painter::{v2, Bitmap, Para, TextStyle};
-use smooth_shapes::color::{Color, GLOW};
+use smooth_shapes::color::Color;
 use smooth_shapes::damage::{Mark, Px};
 use smooth_shapes::{rect, Rect};
 use std::collections::hash_map::DefaultHasher;
@@ -28,11 +28,6 @@ pub(crate) enum Draw {
         stops: Vec<(f32, Color)>,
         horizontal: bool,
     },
-    Glass {
-        a: Rect,
-        radius: f32,
-        tint: [Color; 4],
-    },
     Stroke {
         a: Rect,
         radius: f32,
@@ -54,6 +49,12 @@ pub(crate) enum Draw {
         to: f32,
         col: Color,
     },
+    /// Closed outlines, counted from the corner of `a`.
+    Contours {
+        all: Vec<Vec<(f32, f32)>>,
+        a: Rect,
+        col: Color,
+    },
     Chart {
         a: Rect,
         values: Vec<f32>,
@@ -61,11 +62,23 @@ pub(crate) enum Draw {
         col: Color,
         fill: bool,
     },
+    /// `rtl`: read from right to left.
     Text {
         s: String,
         a: Rect,
         t: TextStyle,
         halo: Color,
+        rtl: bool,
+    },
+    /// What somebody has typed: all of it, in a box that is as wide.
+    Typed {
+        s: String,
+        a: Rect,
+        size: f32,
+        weight: u16,
+        col: Color,
+        halo: Color,
+        rtl: bool,
     },
     Para {
         para: Rc<Para>,
@@ -154,19 +167,26 @@ impl Draw {
                 }
                 h.a(*a).n(&[*radius]).i(*horizontal as u64)
             }
-            Draw::Glass { a, radius, tint } => {
-                for c in tint {
-                    h.c(*c);
-                }
-                h.a(*a).n(&[*radius])
-            }
             Draw::Stroke { a, radius, width, col } => h.a(*a).n(&[*radius, *width]).c(*col),
             Draw::Circle { x, y, radius, col } => h.n(&[*x, *y, *radius]).c(*col),
             Draw::Arc { x, y, radius, width, from, to, col } => h.n(&[*x, *y, *radius, *width, *from, *to]).c(*col),
             Draw::Chart { a, values, width, col, fill } => h.a(*a).n(values).n(&[*width]).c(*col).i(*fill as u64),
-            Draw::Text { s, a, t, halo } => {
+            Draw::Contours { all, a, col } => {
+                for o in all {
+                    h.i(o.len() as u64);
+                    for p in o {
+                        h.n(&[p.0, p.1]);
+                    }
+                }
+                h.a(*a).c(*col)
+            }
+            Draw::Text { s, a, t, halo, rtl } => {
                 s.hash(&mut h.0);
-                h.a(*a).n(&[t.size]).c(t.color).c(*halo).i((t.weight as u64) << 8 | (t.align as u64) << 1 | t.wrap as u64)
+                h.a(*a).n(&[t.size]).c(t.color).c(*halo).i((t.weight as u64) << 8 | (t.align as u64) << 2 | (*rtl as u64) << 1 | t.wrap as u64)
+            }
+            Draw::Typed { s, a, size, weight, col, halo, rtl } => {
+                s.hash(&mut h.0);
+                h.a(*a).n(&[*size]).c(*col).c(*halo).i((*weight as u64) << 1 | *rtl as u64)
             }
             Draw::Para { para, x, y, col, halo, parts } => {
                 for p in parts {
@@ -185,15 +205,24 @@ impl Draw {
         // Soft edges, and for writing its shadow.
         let (soft, dark) = (1.0, 3.0);
         match self {
-            Draw::Fill { a, .. } | Draw::Gradient { a, .. } | Draw::Glass { a, .. } | Draw::Stroke { a, .. } | Draw::Image { a, .. } | Draw::Fit { a, .. } => a.inset(-soft, -soft),
+            Draw::Fill { a, .. } | Draw::Gradient { a, .. } | Draw::Stroke { a, .. } | Draw::Image { a, .. } | Draw::Fit { a, .. } => a.inset(-soft, -soft),
             Draw::Circle { x, y, radius, .. } => rect(*x, *y, 0.0, 0.0).inset(-radius - soft, -radius - soft),
             Draw::Arc { x, y, radius, width, .. } => {
                 let q = radius + width + soft;
                 rect(*x, *y, 0.0, 0.0).inset(-q, -q)
             }
             Draw::Chart { a, width, .. } => a.inset(-width - soft, -width - soft),
+            Draw::Contours { all, a, .. } => {
+                let mut points = all.iter().flatten();
+                let Some(first) = points.next() else { return rect(a.x, a.y, 0.0, 0.0) };
+                let (l, t, r, b) = points.fold((first.0, first.1, first.0, first.1), |m, p| (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1)));
+                rect(a.x + l, a.y + t, r - l, b - t).inset(-soft, -soft)
+            }
+            // The marks above and below Arabic letters may stick out of a line.
+            Draw::Text { a, t, rtl: true, .. } if !t.wrap => a.inset(-dark, -dark - t.size),
             // It is cut off where its box ends.
             Draw::Text { a, .. } => a.inset(-dark, -dark),
+            Draw::Typed { a, size, .. } => a.inset(-dark - size, -dark - size),
             // Letters may lean out of theirs.
             Draw::Para { para, x, y, .. } => rect(*x, *y, para.w, para.h).inset(-16.0, -8.0),
             Draw::Icon { a, size, .. } => rect(a.cx(), a.cy(), 0.0, 0.0).inset(-size - dark, -size - dark),
@@ -216,14 +245,6 @@ impl Draw {
                         dc.FillRoundedRectangle(&round(*a, q(a, *radius)), &b)
                     }
                 }
-                Draw::Glass { a, radius, tint } => {
-                    let stops: Vec<_> = GLOW.stops.into_iter().zip(*tint).collect();
-                    if let Some(b) = gradient(dc, &stops, GLOW.from, GLOW.to) {
-                        // The line it runs along is given in parts of the width and the height.
-                        b.SetTransform(&Matrix3x2 { M11: a.w, M12: 0.0, M21: 0.0, M22: a.h, M31: a.x, M32: a.y });
-                        dc.FillRoundedRectangle(&round(*a, q(a, *radius)), &b)
-                    }
-                }
                 Draw::Stroke { a, radius, width, col } => {
                     let a = a.inset(width / 2.0, width / 2.0);
                     if let Some(b) = brush(dc, *col) {
@@ -237,10 +258,33 @@ impl Draw {
                 }
                 Draw::Arc { x, y, radius, width, from, to, col } => arc(gfx, dc, (*x, *y), *radius, *width, *from, *to, *col),
                 Draw::Chart { a, values, width, col, fill } => chart(gfx, dc, *a, values, *width, *col, *fill),
-                Draw::Text { s, a, t, halo } => {
-                    let (Some(b), Ok(l)) = (brush(dc, t.color), gfx.shared.line(s, a.w, a.h, t)) else { return };
-                    around(dc, *halo, t.color, |x, y, b| dc.DrawTextLayout(v2(a.x + x, a.y + y), &l, b, D2D1_DRAW_TEXT_OPTIONS_CLIP));
-                    dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                Draw::Contours { all, a, col } => {
+                    let g = path(gfx, |s| {
+                        for o in all {
+                            let Some((first, rest)) = o.split_first() else { continue };
+                            s.BeginFigure(v2(a.x + first.0, a.y + first.1), D2D1_FIGURE_BEGIN_FILLED);
+                            rest.iter().for_each(|p| s.AddLine(v2(a.x + p.0, a.y + p.1)));
+                            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        }
+                    });
+                    if let (Some(g), Some(b)) = (g, brush(dc, *col)) {
+                        dc.FillGeometry(&g, &b, None)
+                    }
+                }
+                Draw::Text { s, a, t, halo, rtl } => {
+                    let (Some(b), Ok(l)) = (brush(dc, t.color), gfx.shared.boxed(s, a.w, a.h, t, *rtl)) else { return };
+                    // Its sides are kept by the ellipsis.
+                    let clip = if *rtl && !t.wrap { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
+                    around(dc, *halo, t.color, |x, y, b| dc.DrawTextLayout(v2(a.x + x, a.y + y), &l, b, clip));
+                    dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
+                }
+                Draw::Typed { s, a, size, weight, col, halo, rtl } => {
+                    let (Some(b), Ok((l, w))) = (brush(dc, *col), gfx.shared.line(s, *size, *weight, *rtl)) else { return };
+                    let _ = l.SetMaxHeight(a.h);
+                    // As in a text, what sticks out on the left is cut off, and nothing on the right.
+                    let clip = if *rtl || l.SetMaxWidth(w + 1000.0).is_err() { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
+                    around(dc, *halo, *col, |x, y, b| dc.DrawTextLayout(v2(a.x + x, a.y + y), &l, b, clip));
+                    dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
                 }
                 Draw::Para { para, x, y, col, halo, parts } => {
                     around(dc, *halo, *col, |dx, dy, b| dc.DrawTextLayout(v2(x + dx, y + dy), &para.layout, b, D2D1_DRAW_TEXT_OPTIONS_NONE));
@@ -261,8 +305,9 @@ impl Draw {
                 }
                 Draw::Icon { glyph, a, size, col, halo } => {
                     let (Some(b), Ok(f)) = (brush(dc, *col), gfx.shared.sign(*size)) else { return };
-                    let mut buf = [0u16; 2];
-                    let (sign, grow) = (glyph.encode_utf16(&mut buf), a.inset(-size, -size));
+                    let (mut buf, grow) = ([0u16; 2], a.inset(-size, -size));
+                    let (glyph, by) = gfx.shared.sign_at(*glyph, &f, (grow.w, grow.h));
+                    let (sign, grow) = (glyph.encode_utf16(&mut buf), grow.offset(by.0, by.1));
                     let draw = |x: f32, y: f32, b: &ID2D1SolidColorBrush| dc.DrawText(sign, &f, &r(grow.offset(x, y)), b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     around(dc, *halo, *col, draw);
                     draw(0.0, 0.0, &b);

@@ -16,7 +16,8 @@ use std::rc::Rc;
 const PAD: f32 = 18.0;
 const SIDE: f32 = 300.0;
 const HEIGHT: f32 = 500.0;
-const ROW: f32 = 58.0;
+const HEAD: f32 = 46.0;
+const ROW: f32 = 54.0;
 /// Before there is a mailbox.
 const NONE: (f32, f32) = (420.0, 214.0);
 
@@ -76,7 +77,7 @@ pub fn tells(st: &State) -> String {
     match (who.is_empty() || st.mail.stuck().is_some(), st.mail.news()) {
         (true, _) => state(st),
         (_, 0) => format!("{}, {}", state(st), tr("last from {}").replace("{}", who[0])),
-        _ => smooth_core::i18n::about(state(st), who.join(", ")),
+        _ => smooth_core::i18n::pair(state(st), who.join(", ")),
     }
 }
 /// What is in the way, and what is known about it.
@@ -134,20 +135,21 @@ pub fn draw(ui: &mut Ui) {
 
     let mut list = a.cut_left(SIDE);
     a.cut_left(14.0);
-    let mut buttons = vec![(g::REFRESH, tr("Look for new mails"), Some(Act::Mail(OnMail::Look)))];
+    let mut head = list.cut_top(HEAD);
+    let b = head.cut_right(32.0);
+    ui.icon_button(rect(b.x, b.y, 30.0, 30.0), g::REFRESH, tr("Look for new mails"), Act::Mail(OnMail::Look)).tip = Some(tr("Look for new mails").into());
     if m.list.iter().any(|at| m.get(at).is_some_and(|l| !l.seen)) {
-        buttons.insert(0, (g::READ, tr("Mark all as read"), Some(Act::Mail(OnMail::AllSeen))));
+        let b = head.cut_right(32.0);
+        ui.icon_button(rect(b.x, b.y, 30.0, 30.0), g::READ, tr("Mark all as read"), Act::Mail(OnMail::AllSeen)).tip = Some(tr("Mark all as read").into());
     }
-    let head = ui.rounds(list.cut_top(HEAD), &buttons);
-    // The line below it is a button.
-    ui.names(head, tr("Mails"), " ", c.dim);
-    let r = rect(head.x + 2.0, head.cy() + 4.0, head.w - 2.0, 17.0);
+    ui.text(tr("Mails"), rect(head.x + 4.0, head.y, head.w, 26.0), 19.0, 600, c.text);
+    let r = rect(head.x + 4.0, head.y + 26.0, head.w - 4.0, 18.0);
     let name = match &m.boxes[..] {
         [b] => &b.of.address,
         _ => m.only.as_deref().unwrap_or(tr("All mailboxes")),
     };
-    let w = (ui.p.measure(name, 12.0, 400).ceil() + 2.0).min(r.w - 18.0);
-    ui.text(name, rect(r.x, r.y, w, r.h), 12.0, 400, c.dim);
+    let w = (ui.p.measure(name, 12.5, 400).ceil() + 2.0).min(r.w - 18.0);
+    ui.text(name, rect(r.x, r.y, w, r.h), 12.5, 400, c.dim);
     ui.p.icon(g::DOWN, rect(r.x + w + 4.0, r.y + 1.0, 12.0, r.h), 9.0, c.faint);
     ui.spot(rect(r.x - 6.0, r.y - 2.0, w + 26.0, r.h + 4.0), name, 8.0, Act::Open(What::Menu(Menu::Mailboxes))).detail = tr("Mailboxes").into();
     list.cut_top(8.0);
@@ -185,9 +187,9 @@ fn foot(ui: &mut Ui, mut foot: Rect) {
         // It is about all of them, or about this one.
         let all = m.boxes.iter().all(|b| why(b) == Some(what));
         let words = if all { what.to_string() } else { format!("{} · {what}", short(st, &b.of.address)) };
-        let w = (ui.p.measure(&words, 12.0, 600) + 4.0).min(foot.w * 0.5);
+        let w = (ui.p.measure(&words, 11.5, 600) + 4.0).min(foot.w * 0.5);
         let r = foot.cut_right(w);
-        ui.right(&words, r, 12.0, 600, c.warn);
+        ui.right(&words, r, 11.5, 600, c.warn);
         let key = matches!(b.way, Some(Err(Trouble::Refused(_) | Trouble::NoKey)));
         let (label, act) = if key { (tr("Sign in again"), OnMail::Again(b.of.address.clone())) } else { (tr("Try again"), OnMail::Look) };
         let s = ui.spot(r.inset(-8.0, -2.0), label, 8.0, Act::Mail(act));
@@ -223,29 +225,32 @@ fn idle(ui: &mut Ui, a: Rect) {
 /// Who the open letter is from, and what can be done with it.
 fn about(ui: &mut Ui, o: &Reading, mut r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let mut buttons = vec![];
-    if !o.letter.address.is_empty() {
-        buttons.push((g::REPLY, tr("Reply"), Some(Act::Mail(OnMail::Reply(o.at.clone())))));
-    }
+    let button = |ui: &mut Ui, r: &mut Rect, glyph, label: &str, act| {
+        let b = r.cut_right(34.0).center(32.0, 32.0);
+        ui.icon_button(b, glyph, label, act).tip = Some(label.into());
+    };
+    button(ui, &mut r, g::MORE, tr("More"), Act::Open(What::Menu(Menu::Letter(o.at.clone()))));
     let b = st.mail.inbox(&o.at.address);
     // Once it is gone it is only still to be read.
     if st.mail.get(&o.at).is_some() {
-        if b.is_some_and(|b| b.archive) {
-            buttons.push((g::ARCHIVE, tr("Archive"), Some(Act::Mail(OnMail::Move(o.at.clone(), Folder::Archive)))));
-        }
         if b.is_some_and(|b| b.bin) {
-            buttons.push((g::DELETE, tr("Into the bin"), Some(Act::Mail(OnMail::Move(o.at.clone(), Folder::Bin)))));
+            button(ui, &mut r, g::DELETE, tr("Into the bin"), Act::Mail(OnMail::Move(o.at.clone(), Folder::Bin)));
+        }
+        if b.is_some_and(|b| b.archive) {
+            button(ui, &mut r, g::ARCHIVE, tr("Archive"), Act::Mail(OnMail::Move(o.at.clone(), Folder::Archive)));
         }
     }
-    buttons.push((g::MORE, tr("More"), Some(Act::Open(What::Menu(Menu::Letter(o.at.clone()))))));
-    r = ui.rounds(r, &buttons);
-    face(ui.p, o.letter.sender(), &o.letter.address, r.cut_left(34.0).center(34.0, 34.0), 1.0);
+    if !o.letter.address.is_empty() {
+        button(ui, &mut r, g::REPLY, tr("Reply"), Act::Mail(OnMail::Reply(o.at.clone())));
+    }
+    r.cut_right(8.0);
+    face(ui.p, &c, o.letter.sender(), r.cut_left(34.0).center(34.0, 34.0), 1.0);
     r.cut_left(11.0);
     if o.letter.from.is_empty() || o.letter.address.is_empty() {
-        return ui.text(if o.letter.sender().is_empty() { tr("Unknown sender") } else { o.letter.sender() }, r, 14.0, 600, c.text);
+        return ui.text(if o.letter.sender().is_empty() { tr("Unknown sender") } else { o.letter.sender() }, r, 13.5, 600, c.text);
     }
-    ui.text(&o.letter.from, rect(r.x, r.y + 1.0, r.w, 18.0), 14.0, 600, c.text);
-    ui.text(&o.letter.address, rect(r.x, r.y + 19.0, r.w, 16.0), 12.0, 400, c.dim);
+    ui.text(&o.letter.from, rect(r.x, r.y + 1.0, r.w, 18.0), 13.5, 600, c.text);
+    ui.text(&o.letter.address, rect(r.x, r.y + 19.0, r.w, 16.0), 11.5, 400, c.dim);
 }
 
 /// The list.
@@ -253,29 +258,28 @@ pub fn side(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let m = &st.mail;
     let mut a = ui.p.area();
-    ui.rows(a, m.list.len(), ROW, 50.0);
     for at in &m.list {
         let r = a.cut_top(ROW);
         let Some(l) = m.get(at) else { continue };
-        let (on, q) = (m.is_open(at), r.inset(4.0, 3.5));
+        let (on, q) = (m.is_open(at), r.inset(2.0, 1.5));
         if on {
-            ui.out.plate = Some((q, ROW_CORNER));
+            ui.out.ring = Some((q, ROW_CORNER));
         }
         if ui.p.sees(r) {
-            let mut q = q.inset(7.0, (q.h - 38.0) / 2.0);
+            let mut q = q.inset(9.0, (q.h - 38.0) / 2.0);
             let f = q.cut_left(32.0).center(32.0, 32.0);
-            face(ui.p, l.sender(), &l.address, f, if l.seen { 0.7 } else { 1.0 });
+            face(ui.p, &c, l.sender(), f, 1.0);
             if !l.seen {
                 // On its rim, with a gap around it.
                 ui.p.circle(f.right() - 3.0, f.y + 4.0, 6.5, c.solid);
-                ui.p.circle(f.right() - 3.0, f.y + 4.0, 4.5, c.sign);
+                ui.p.circle(f.right() - 3.0, f.y + 4.0, 4.5, c.accent);
             }
             q.cut_left(10.0);
-            q.cut_right(4.0);
+            q.cut_right(2.0);
             let mut top = q.cut_top(20.0);
             let when = ago(st, l.at);
             let w = ui.p.measure(&when, 11.0, 400) + 2.0;
-            ui.right(&when, top.cut_right(w), 11.0, 400, if l.seen { c.faint } else { c.accent });
+            ui.right(&when, top.cut_right(w), 11.0, 400, c.faint);
             top.cut_right(8.0);
             let from = if l.sender().is_empty() { tr("Unknown sender") } else { l.sender() };
             ui.text(from, top, 13.0, if l.seen { 400 } else { 600 }, c.text);
@@ -329,7 +333,7 @@ fn text(o: &Reading) -> Option<&Text> {
 /// All of the letter in an area of this width. What has been laid out before costs nothing again.
 fn sheet<'a>(sh: &Shared, st: &State, o: &'a Reading, w: f32) -> Sheet<'a> {
     let room = w - 2.0 * EDGE;
-    let title = sh.para(subject(&o.letter), 20.0, 600, room);
+    let title = sh.para(subject(&o.letter), 19.0, 600, room);
     let mut y = 8.0 + title.as_ref().map_or(0.0, |t| t.h) + 3.0;
     let local = smooth_platform::util::to_local(o.letter.at);
     let day = Date::of(local);
@@ -340,7 +344,7 @@ fn sheet<'a>(sh: &Shared, st: &State, o: &'a Reading, w: f32) -> Sheet<'a> {
     if let Some(t) = text(o) {
         let mut x = EDGE;
         for (i, f) in t.files.iter().enumerate() {
-            let w = (sh.measure(&f.name, 13.0, 600, None).0 + sh.measure(&weight(f), 12.0, 400, None).0 + 62.0).ceil().min(room);
+            let w = (sh.measure(&f.name, 12.5, 600, None).0 + sh.measure(&weight(f), 11.5, 400, None).0 + 62.0).ceil().min(room);
             if x > EDGE && x + w > EDGE + room {
                 (x, y) = (EDGE, y + CHIP + 6.0);
             }
@@ -356,7 +360,7 @@ fn sheet<'a>(sh: &Shared, st: &State, o: &'a Reading, w: f32) -> Sheet<'a> {
                 continue;
             }
             let x = EDGE + line.quoted.min(5) as f32 * QUOTE;
-            let (size, weight) = if line.head { (16.0, 600) } else { (14.0, 400) };
+            let (size, weight) = if line.head { (16.0, 600) } else { (13.5, 400) };
             let Some(para) = sh.para(&line.text, size, weight, (w - x - EDGE).max(40.0)) else { continue };
             let h = para.h;
             pieces.push(Piece { line, para, x, y });
@@ -393,15 +397,15 @@ pub fn body(ui: &mut Ui) {
     };
     for (i, r) in &s.files {
         let f = &t.files[*i];
-        ui.p.fill(*r, r.h / 2.0, c.track);
+        ui.p.fill(*r, 11.0, c.track);
         let mut q = r.inset(12.0, 0.0);
         ui.p.icon(g::FILE, q.cut_left(16.0), 14.0, c.dim);
         q.cut_left(8.0);
         let size = weight(f);
-        let w = ui.p.measure(&size, 12.0, 400).ceil() + 2.0;
-        ui.right(&size, q.cut_right(w), 12.0, 400, c.faint);
+        let w = ui.p.measure(&size, 11.5, 400).ceil() + 2.0;
+        ui.right(&size, q.cut_right(w), 11.5, 400, c.faint);
         q.cut_right(8.0);
-        ui.text(&f.name, q, 13.0, 600, c.text);
+        ui.text(&f.name, q, 12.5, 600, c.text);
     }
     // What is quoted has a line beside it, which goes on through the gaps.
     let mut bars: Vec<(usize, f32, f32)> = vec![];
@@ -426,7 +430,9 @@ pub fn body(ui: &mut Ui) {
         for (from, to, url) in &p.line.links {
             for r in p.para.covers(*from, *to).into_iter().filter(|r| r.w > 0.0) {
                 let words: String = p.line.text.chars().skip(*from).take(to - from).collect();
-                let s = ui.spot(r.offset(p.x, p.y).inset(-3.0, -1.0), &words, 6.0, Act::Url(url.clone()));
+                let r = r.offset(p.x, p.y);
+                underline(ui, r, c.accent);
+                let s = ui.spot(r.inset(-3.0, -1.0), &words, 6.0, Act::Url(url.clone()));
                 s.detail = site(url).into();
                 s.tip = Some(site(url).into());
             }

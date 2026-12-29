@@ -12,6 +12,7 @@ use smooth_platform::util::to_local;
 
 const W: f32 = 456.0;
 const PAD: f32 = 20.0;
+const HEAD: f32 = 46.0;
 /// The last session and the nine spaces.
 const RAIL: f32 = 38.0;
 const ROW: f32 = 42.0;
@@ -58,7 +59,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         None => EMPTY,
     };
     let name = if matches!(st.desks.shelf, Shelf::New(_)) { FIELD + GAP } else { 0.0 };
-    (W, (PAD + HEAD + GAP + RAIL + GAP + list + name + GAP + FOOT + PAD).min(ctx.h - 24.0))
+    (W, (PAD + HEAD + GAP + RAIL + GAP + list + name + GAP + FOOT + PAD - 4.0).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -66,12 +67,23 @@ pub fn draw(ui: &mut Ui) {
     let d = &st.desks;
     let n = d.shown().map_or(0, |x| x.seats.len());
     let mut a = ui.p.area().inset(PAD, PAD);
-    let mut buttons = vec![(g::CLOSE, tr("Close"), Some(Act::Close))];
-    if let (Shelf::Past(i), true) = (d.shelf, d.kept.past.len() > 1) {
+    a.h += 4.0;
+    let mut head = a.cut_top(HEAD);
+    ui.icon_button(rect(head.right() - 26.0, head.y - 4.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+    head.cut_right(34.0);
+    if let Shelf::Past(i) = d.shelf {
         // Sessions before this one are to the left, as on a line of time.
-        let to = |i| Some(Act::Desk(OnDesk::Show(Shelf::Past(i))));
-        buttons.insert(0, (g::RIGHT, tr("The session after it"), i.checked_sub(1).and_then(to)));
-        buttons.insert(0, (g::LEFT, tr("The session before it"), Some(i + 1).filter(|n| *n < d.kept.past.len()).and_then(to)));
+        let ways = [(i > 0, g::RIGHT, tr("The session after it"), i.saturating_sub(1)), (i + 1 < d.kept.past.len(), g::LEFT, tr("The session before it"), i + 1)];
+        for (on, glyph, label, to) in ways.into_iter().filter(|_| d.kept.past.len() > 1) {
+            let b = head.cut_right(30.0);
+            let b = rect(b.x, b.y - 4.0, 30.0, 30.0);
+            if on {
+                ui.icon_button(b, glyph, label, Act::Desk(OnDesk::Show(Shelf::Past(to))));
+            } else {
+                // It keeps its place, so that the other one stays under the pointer.
+                ui.p.icon(glyph, b, 14.0, c.faint.alpha(0.5 * c.faint.a));
+            }
+        }
     }
     let (title, sub) = match d.shelf {
         Shelf::Past(_) => (tr("Pick up where you left off").to_string(), d.shown().map_or(tr("Nothing to bring back yet").into(), |x| format!("{} · {}", when(st, x.at), windows(n)))),
@@ -82,7 +94,8 @@ pub fn draw(ui: &mut Ui) {
             (tr("What is open now").into(), keep.replace("{}", &s.to_string()))
         }
     };
-    ui.head(a.cut_top(HEAD), &title, &sub, &buttons);
+    ui.text(&title, rect(head.x, head.y, head.w, 26.0), 19.0, 600, c.text);
+    ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(GAP);
     rail(ui, a.cut_top(RAIL));
     a.cut_top(GAP);
@@ -110,13 +123,13 @@ pub fn draw(ui: &mut Ui) {
         foot.cut_right(6.0);
         let done = foot.w * r.resume.back() as f32 / r.resume.len().max(1) as f32;
         let label = tr("{} of {} are back").replacen("{}", &r.resume.back().to_string(), 1).replacen("{}", &r.resume.len().to_string(), 1);
-        for (x, w, back, ink) in [(done, foot.w - done, c.track, c.text), (0.0, done, c.fill, c.on_fill)] {
+        for (x, w, back, ink) in [(done, foot.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
             ui.p.clip(rect(foot.x + x, foot.y, w, foot.h));
-            ui.p.fill(foot, foot.h / 2.0, back);
+            ui.p.fill(foot, SOFT, back);
             ui.center(&label, foot, 13.0, 600, ink);
             ui.p.unclip();
         }
-        ui.spot(foot, &label, foot.h / 2.0, Act::None).glow = None;
+        ui.spot(foot, &label, SOFT, Act::None).glow = None;
         return;
     }
     if let (Shelf::Space(s), true) = (d.shelf, d.asks) {
@@ -129,8 +142,8 @@ pub fn draw(ui: &mut Ui) {
     }
     if let Shelf::Space(s) = d.shelf {
         for (glyph, label, act) in [(g::DELETE, tr("Delete this space"), OnDesk::Forget(s)), (g::REFRESH, tr("Replace it with what is open now"), OnDesk::Show(Shelf::New(s)))] {
-            ui.round(foot.cut_left(ROUND).center(ROUND, ROUND), glyph, label, false, Act::Desk(act)).tip = Some(label.into());
-            foot.cut_left(8.0);
+            ui.icon_button(foot.cut_left(38.0), glyph, label, Act::Desk(act)).tip = Some(label.into());
+            foot.cut_left(4.0);
         }
     }
     let mut last = |label: &str, kind, act| {
@@ -161,43 +174,37 @@ pub fn draw(ui: &mut Ui) {
 fn rail(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let d = &st.desks;
-    ui.p.fill(r, r.h / 2.0, c.well);
+    ui.p.fill(r, 13.0, c.well);
     let mut a = r.inset(3.0, 3.0);
     let label = tr("Session");
-    let first = a.cut_left(ui.p.measure(label, 13.0, 600) + 44.0);
+    let first = a.cut_left(ui.p.measure(label, 12.5, 600) + 42.0);
     a.cut_left(3.0);
     let on = matches!(d.shelf, Shelf::Past(_));
-    let q = first.h / 2.0;
     if on {
-        ui.p.fill(first, q, c.text);
+        ui.p.fill(first, 10.0, c.raised);
     }
-    let ink = if on { c.on_text } else { c.dim };
-    let mut words = first.inset(12.0, 0.0);
-    ui.p.icon(g::HISTORY, words.cut_left(14.0), 13.0, ink);
-    words.cut_left(6.0);
-    ui.text(label, words, 13.0, if on { 600 } else { 400 }, ink);
-    let s = ui.spot(first, label, q, Act::Desk(OnDesk::Show(Shelf::Past(0))));
-    s.role = Role::Radio(on);
-    s.glow = s.glow.filter(|_| !on);
+    let ink = if on { c.text } else { c.dim };
+    let mut q = first.inset(11.0, 0.0);
+    ui.p.icon(g::HISTORY, q.cut_left(14.0), 13.0, ink);
+    q.cut_left(6.0);
+    ui.text(label, q, 12.5, if on { 600 } else { 400 }, ink);
+    ui.spot(first, label, 10.0, Act::Desk(OnDesk::Show(Shelf::Past(0)))).role = Role::Radio(on);
     for (n, cell) in (1u8..).zip(a.columns(9, 3.0)) {
         let space = d.space(n);
         let on = matches!(d.shelf, Shelf::Space(s) | Shelf::New(s) if s == n);
         if on {
-            ui.p.fill(cell, q, c.text);
+            ui.p.fill(cell, 10.0, c.raised);
         }
-        let ink = if on { c.on_text } else { c.text };
-        ui.center(&n.to_string(), cell, 13.0, if space.is_some() { 600 } else { 400 }, if on || space.is_some() { ink } else { c.faint });
+        ui.center(&n.to_string(), cell, 12.5, if space.is_some() { 600 } else { 400 }, if on || space.is_some() { c.text } else { c.faint });
         if space.is_some() {
-            // On the chosen one it has the colour of the number.
-            ui.p.circle(cell.cx(), cell.bottom() - 5.0, 1.6, if on { ink } else { c.accent });
+            ui.p.circle(cell.cx(), cell.bottom() - 5.0, 1.6, c.accent);
         }
         let (name, to) = match space {
             Some(s) => (s.name.clone(), Shelf::Space(n)),
             None => (tr("Keep what is open here").into(), Shelf::New(n)),
         };
-        let s = ui.spot(cell, &format!("{n}: {name}"), q, Act::Desk(OnDesk::Show(to)));
+        let s = ui.spot(cell, &format!("{n}: {name}"), 10.0, Act::Desk(OnDesk::Show(to)));
         s.role = Role::Radio(on);
-        s.glow = s.glow.filter(|_| !on);
         s.tip = Some(name);
     }
 }
@@ -229,7 +236,7 @@ fn map(ui: &mut Ui, r: Rect, d: &Desk) {
     let paper = if c.dark { c.solid.mix(c.text, 0.24) } else { Color::WHITE };
     for (n, screen) in d.screens.iter().enumerate() {
         let s = to(screen.area).inset(1.5, 1.5);
-        ui.p.fill(s, 8.0, c.well);
+        ui.p.fill(s, 7.0, c.well);
         // Every window has its picture somewhere: in its middle, or at the edge of the screen when nothing is left of
         // the middle.
         let (mut front, mut below) = (Vec::<(usize, Rect, Option<Rect>)>::new(), vec![]);
@@ -249,9 +256,9 @@ fn map(ui: &mut Ui, r: Rect, d: &Desk) {
             let on = !st.desks.without.contains(&i);
             if on {
                 // Nothing shines through a window.
-                ui.p.fill(q, 6.0, paper);
+                ui.p.fill(q, 5.0, paper);
             }
-            ui.p.stroke(q, 6.0, 1.0, c.line);
+            ui.p.stroke(q, 5.0, 1.0, c.line);
             if let Some(m) = picture {
                 small(ui, &d.seats[i].app, m, if on { 1.0 } else { 0.3 });
             }
@@ -312,12 +319,12 @@ pub fn body(ui: &mut Ui) {
         match state {
             None => ui.tick(i, end.center(20.0, 20.0), on),
             Some(Some(Some(true))) => ui.p.icon(g::CHECK, end, 14.0, c.good),
-            Some(Some(None)) => ui.p.ring(end.cx(), end.cy(), 6.0, 2.2, 0.25, c.mark, c.track),
+            Some(Some(None)) => ui.p.ring(end.cx(), end.cy(), 6.0, 2.2, 0.25, c.accent, c.track),
             Some(Some(Some(false))) => {
                 let label = tr("Did not come");
-                end = rect(end.right() - ui.p.measure(label, 12.0, 400) - 4.0, end.y, ui.p.measure(label, 12.0, 400) + 4.0, end.h);
+                end = rect(end.right() - ui.p.measure(label, 11.5, 400) - 4.0, end.y, ui.p.measure(label, 11.5, 400) + 4.0, end.h);
                 q.w = end.x - q.x;
-                ui.right(label, end, 12.0, 400, c.warn);
+                ui.right(label, end, 11.5, 400, c.warn);
             }
             // Left out.
             Some(None) => {}
@@ -325,7 +332,7 @@ pub fn body(ui: &mut Ui) {
         q.cut_right(10.0);
         let ink = if on { (c.text, c.dim) } else { (c.dim, c.faint) };
         ui.text(&title, rect(q.x, q.y + 4.0, q.w, 19.0), 13.0, 600, ink.0);
-        ui.text(&about(st, w), rect(q.x, q.y + 22.0, q.w, 16.0), 12.0, 400, ink.1);
+        ui.text(&about(st, w), rect(q.x, q.y + 22.0, q.w, 16.0), 11.5, 400, ink.1);
     }
 }
 
@@ -338,12 +345,12 @@ pub fn card(ui: &mut Ui, r: Rect) {
     ui.spot(r, tr("Pick up where you left off"), CORNER, Act::Desk(OnDesk::Show(Shelf::Past(0))));
     let mut a = r.inset(12.0, 0.0);
     let b = a.cut_left(32.0).center(32.0, 32.0);
-    ui.p.fill(b, 16.0, c.sign.alpha(0.18));
+    ui.p.fill(b, 16.0, c.accent.alpha(0.18));
     ui.p.icon(g::HISTORY, b, 15.0, c.accent);
     a.cut_left(12.0);
     ui.icon_button(a.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Not now"), Act::Desk(OnDesk::Later));
     a.cut_right(6.0);
-    ui.text(tr("Pick up where you left off"), rect(a.x, a.y + 10.0, a.w, 20.0), 14.0, 600, c.text);
+    ui.text(tr("Pick up where you left off"), rect(a.x, a.y + 10.0, a.w, 20.0), 13.5, 600, c.text);
     ui.text(&format!("{} · {}", when(st, d.at), windows(d.seats.len())), rect(a.x, a.y + 29.0, a.w, 17.0), 12.0, 400, c.dim);
 }
 

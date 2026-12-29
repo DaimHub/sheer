@@ -21,7 +21,8 @@ use std::time::Instant;
 const PAD: f32 = 18.0;
 const SIDE: f32 = 300.0;
 const HEIGHT: f32 = 500.0;
-const ROW: f32 = 58.0;
+const HEAD: f32 = 46.0;
+const ROW: f32 = 54.0;
 const FIELD: f32 = 38.0;
 /// Before there is a phone.
 const NONE: (f32, f32) = (420.0, 214.0);
@@ -172,18 +173,22 @@ pub fn draw(ui: &mut Ui) {
 
     let mut side = a.cut_left(SIDE);
     a.cut_left(14.0);
-    let away = here && news(p) > 0 && st.phone.tab == PhoneTab::Notes;
-    let head = ui.rounds(side.cut_top(HEAD), &[(g::DELETE, tr("Dismiss all"), Some(Act::Phone(OnPhone::DismissAll)))][..away as usize]);
+    let mut head = side.cut_top(HEAD);
+    if here && news(p) > 0 && st.phone.tab == PhoneTab::Notes {
+        let b = head.cut_right(32.0);
+        ui.icon_button(rect(b.x, b.y, 30.0, 30.0), g::DELETE, tr("Dismiss all"), Act::Phone(OnPhone::DismissAll)).tip = Some(tr("Dismiss all").into());
+    }
     // Its name leads back to the phone itself.
     let name = st.phone.named(&p.id);
     let several = st.phone.all.len() > 1;
-    let w = (ui.p.measure(name, 20.0, 700).ceil() + 2.0).min(head.w - 30.0);
+    let w = (ui.p.measure(name, 19.0, 600).ceil() + 2.0).min(head.w - 30.0);
     let act = if several { Act::Open(What::Menu(Menu::Phones)) } else { Act::Phone(OnPhone::Choose(p.id.clone())) };
-    ui.spot(rect(head.x - 8.0, head.y - 2.0, (w + if several { 38.0 } else { 20.0 }).max(120.0), HEAD + 4.0), name, ROW_CORNER, act).detail = state(st);
-    ui.names(head, name, &state(st), if here { c.dim } else { c.faint });
+    ui.spot(rect(head.x - 4.0, head.y - 2.0, (w + if several { 36.0 } else { 16.0 }).max(120.0), HEAD - 1.0), name, 10.0, act).detail = state(st);
+    ui.text(name, rect(head.x + 4.0, head.y, w, 26.0), 19.0, 600, c.text);
     if several {
-        ui.p.icon(g::DOWN, rect(head.x + w + 8.0, head.cy() - 20.0, 12.0, 24.0), 10.0, c.faint);
+        ui.p.icon(g::DOWN, rect(head.x + w + 10.0, head.y + 2.0, 12.0, 26.0), 10.0, c.faint);
     }
+    ui.text(&state(st), rect(head.x + 4.0, head.y + 26.0, head.w - 4.0, 18.0), 12.5, 400, if here { c.dim } else { c.faint });
     side.cut_top(8.0);
     let with = |label: &str, n: usize| if n > 0 { format!("{label}  {}", super::mail::count(n)) } else { label.to_string() };
     let tabs = [
@@ -274,8 +279,8 @@ fn foot(ui: &mut Ui, here: bool, mut foot: Rect) {
     let (st, c) = (ui.st, ui.c);
     if !here && st.phone.open.is_some() {
         let words = tr("Out of reach");
-        let r = foot.cut_right(ui.p.measure(words, 12.0, 600) + 4.0);
-        ui.right(words, r, 12.0, 600, c.warn);
+        let r = foot.cut_right(ui.p.measure(words, 11.5, 600) + 4.0);
+        ui.right(words, r, 11.5, 600, c.warn);
         let s = ui.spot(r.inset(-8.0, -2.0), tr("Search again"), 8.0, Act::Phone(OnPhone::Look));
         (s.detail, s.tip) = (words.into(), Some(tr("Search again").into()));
     }
@@ -300,13 +305,13 @@ fn itself(ui: &mut Ui, p: &Phone, here: bool, a: Rect) {
     let top = a.cut_top(96.0);
     match p.battery.filter(|_| here) {
         Some(b) => {
-            ui.p.ring(top.cx(), top.cy(), 44.0, 6.0, b.percent as f32 / 100.0, if low(b) { c.bad } else { c.mark }, c.track);
+            ui.p.ring(top.cx(), top.cy(), 44.0, 6.0, b.percent as f32 / 100.0, if low(b) { c.bad } else { c.accent }, c.track);
         }
-        None => ui.p.ring(top.cx(), top.cy(), 44.0, 6.0, 0.0, c.mark, c.track),
+        None => ui.p.ring(top.cx(), top.cy(), 44.0, 6.0, 0.0, c.accent, c.track),
     }
     ui.p.icon(g::PHONE, top, 34.0, if here { c.text } else { c.faint });
     a.cut_top(14.0);
-    ui.center(st.phone.named(&p.id), a.cut_top(24.0), 18.0, 600, c.text);
+    ui.center(st.phone.named(&p.id), a.cut_top(24.0), 17.0, 600, c.text);
     if !here {
         ui.center(tr("Out of reach"), a.cut_top(20.0), 13.0, 400, c.dim);
         ui.center(tr("It has to be in the same network, with KDE Connect allowed to run"), a.cut_top(20.0), 12.0, 400, c.faint);
@@ -344,7 +349,7 @@ fn moves(ui: &mut Ui, m: &Moving, r: Rect) {
     ui.p.icon(if m.out { g::SEND } else { g::DOWNLOAD }, a.cut_left(16.0), 14.0, c.accent);
     a.cut_left(10.0);
     if m.state == Goes::Going {
-        ui.icon_button(a.cut_right(28.0).center(28.0, 28.0), g::CLOSE, &smooth_core::i18n::about(tr("Stop"), &m.name), Act::Phone(OnPhone::Stop(m.id)));
+        ui.icon_button(a.cut_right(28.0).center(28.0, 28.0), g::CLOSE, &smooth_core::i18n::pair(tr("Stop"), &m.name), Act::Phone(OnPhone::Stop(m.id)));
     } else {
         ui.p.icon(g::CHECK, a.cut_right(28.0), 13.0, c.dim);
     }
@@ -355,7 +360,7 @@ fn moves(ui: &mut Ui, m: &Moving, r: Rect) {
     let mut top = rect(a.x, a.y + 6.0, a.w, 20.0);
     ui.right(&far, top.cut_right(ui.p.measure(&far, 12.0, 600) + 4.0), 12.0, 600, c.dim);
     top.cut_right(8.0);
-    ui.text(&m.name, top, 13.0, 600, c.text);
+    ui.text(&m.name, top, 12.5, 600, c.text);
     ui.p.fill(line, 2.0, c.card);
     if let Some(v) = part.filter(|v| *v > 0.0) {
         ui.p.fill(rect(line.x, line.y, (line.w * v.min(1.0)).max(4.0), line.h), 2.0, c.accent);
@@ -367,16 +372,20 @@ struct Top<'a> {
     title: &'a str,
     sub: &'a str,
 }
-fn top(ui: &mut Ui, t: Top, r: Rect, buttons: Vec<(char, &str, Act)>, face: impl FnOnce(&mut Ui, Rect)) {
+fn top(ui: &mut Ui, t: Top, mut r: Rect, buttons: Vec<(char, &str, Act)>, face: impl FnOnce(&mut Ui, Rect)) {
     let c = ui.c;
-    let mut r = ui.rounds(r, &buttons.into_iter().rev().map(|(glyph, label, act)| (glyph, label, Some(act))).collect::<Vec<_>>());
+    for (glyph, label, act) in buttons {
+        let b = r.cut_right(34.0).center(32.0, 32.0);
+        ui.icon_button(b, glyph, label, act).tip = Some(label.into());
+    }
+    r.cut_right(8.0);
     face(ui, r.cut_left(34.0).center(34.0, 34.0));
     r.cut_left(11.0);
     if t.sub.is_empty() {
-        return ui.text(t.title, r, 14.0, 600, c.text);
+        return ui.text(t.title, r, 13.5, 600, c.text);
     }
-    ui.text(t.title, rect(r.x, r.y + 1.0, r.w, 18.0), 14.0, 600, c.text);
-    ui.text(t.sub, rect(r.x, r.y + 19.0, r.w, 16.0), 12.0, 400, c.dim);
+    ui.text(t.title, rect(r.x, r.y + 1.0, r.w, 18.0), 13.5, 600, c.text);
+    ui.text(t.sub, rect(r.x, r.y + 19.0, r.w, 16.0), 11.5, 400, c.dim);
 }
 /// The picture that came with a notification, or the first letter of its app.
 pub fn picture(ui: &Ui, app: &str, name: &str, r: Rect) {
@@ -395,7 +404,7 @@ fn answer(ui: &mut Ui, mut r: Rect) {
     let empty = ui.st.draft(Field::PhoneSay).trim().is_empty();
     let b = r.cut_right(FIELD);
     r.cut_right(8.0);
-    ui.field(r, Field::PhoneSay, tr("Write an answer"), None, 14.0);
+    ui.field(r, Field::PhoneSay, tr("Write an answer"), None, 13.5);
     ui.button(b, Some(g::SEND), "", if empty { Kind::Normal } else { Kind::Primary }, Act::Submit(Field::PhoneSay)).label = tr("Send").into();
 }
 
@@ -425,7 +434,7 @@ fn talk(ui: &mut Ui, p: &Phone, t: &Thread, here: bool, mut a: Rect) {
         all => plural(all.len() as u64, "person", "people"),
     };
     let more = vec![(g::MORE, tr("More"), Act::Open(What::Menu(Menu::Talk(Talk::Thread(t.id)))))];
-    top(ui, Top { title: &name, sub: &sub }, a.cut_top(46.0).inset(8.0, 5.0), more, |ui, r| face(ui.p, &name, &name, r, 1.0));
+    top(ui, Top { title: &name, sub: &sub }, a.cut_top(46.0).inset(8.0, 5.0), more, |ui, r| face(ui.p, &ui.c, &name, r, 1.0));
     if st.phone.answer("").is_some() {
         answer(ui, a.cut_bottom(FIELD + 4.0).inset(4.0, 2.0));
         a.cut_bottom(8.0);
@@ -462,14 +471,12 @@ pub fn side(ui: &mut Ui) {
     let mut a = ui.p.area();
     match ui.st.phone.tab {
         PhoneTab::Notes => {
-            ui.rows(a, p.notes.len(), ROW, 54.0);
             for n in &p.notes {
                 note_row(ui, n, a.cut_top(ROW));
             }
         }
         PhoneTab::Texts => {
             let all = contacts(ui.st, p);
-            ui.rows(a, all.len(), ROW, 54.0);
             for x in all {
                 let r = a.cut_top(ROW);
                 match x {
@@ -480,8 +487,8 @@ pub fn side(ui: &mut Ui) {
                     }
                     Contact::Number(name, n) => {
                         let (title, sub) = if name.is_empty() { (pretty(&n), tr("Write to this number").to_string()) } else { (name, pretty(&n)) };
-                        let q = r.inset(4.0, 3.5);
-                        ui.spot(q, &title, 12.0, Act::Phone(OnPhone::Write(n))).detail = sub.clone();
+                        let q = r.inset(2.0, 1.5);
+                        ui.spot(q, &title, 13.0, Act::Phone(OnPhone::Write(n))).detail = sub.clone();
                         line(ui, q, false, &title, "", &sub, |ui, r| ui.p.icon(g::ADD, r, 13.0, ui.c.dim));
                     }
                 }
@@ -495,14 +502,14 @@ fn line(ui: &mut Ui, q: Rect, strong: bool, title: &str, when: &str, sub: &str, 
     if !ui.p.sees(q) {
         return;
     }
-    let mut q = q.inset(8.0, (q.h - 38.0) / 2.0);
+    let mut q = q.inset(9.0, (q.h - 38.0) / 2.0);
     face(ui, q.cut_left(32.0).center(32.0, 32.0));
     q.cut_left(10.0);
     q.cut_right(2.0);
     let mut top = q.cut_top(20.0);
     if !when.is_empty() {
         let w = ui.p.measure(when, 11.0, 400) + 2.0;
-        ui.right(when, top.cut_right(w), 11.0, 400, if strong { c.accent } else { c.faint });
+        ui.right(when, top.cut_right(w), 11.0, 400, c.faint);
         top.cut_right(8.0);
     }
     ui.text(title, top, 13.0, if strong { 600 } else { 400 }, c.text);
@@ -510,10 +517,10 @@ fn line(ui: &mut Ui, q: Rect, strong: bool, title: &str, when: &str, sub: &str, 
 }
 fn note_row(ui: &mut Ui, n: &Note, r: Rect) {
     let st = ui.st;
-    let (talk, q) = (Talk::Note(n.id.clone()), r.inset(4.0, 3.5));
+    let (talk, q) = (Talk::Note(n.id.clone()), r.inset(2.0, 1.5));
     let on = st.phone.open.as_ref() == Some(&talk);
     if on {
-        ui.out.plate = Some((q, ROW_CORNER));
+        ui.out.ring = Some((q, ROW_CORNER));
     }
     let (title, body) = if n.title.is_empty() { (&n.app, &n.body) } else { (&n.title, if n.body.is_empty() { &n.app } else { &n.body }) };
     // Of a conversation the last words are the news.
@@ -525,18 +532,18 @@ fn note_row(ui: &mut Ui, n: &Note, r: Rect) {
 }
 fn talk_row(ui: &mut Ui, p: &Phone, t: &Thread, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let (talk, q) = (Talk::Thread(t.id), r.inset(4.0, 3.5));
+    let (talk, q) = (Talk::Thread(t.id), r.inset(2.0, 1.5));
     let (on, new) = (st.phone.open.as_ref() == Some(&talk), p.unread(t));
     if on {
-        ui.out.plate = Some((q, ROW_CORNER));
+        ui.out.ring = Some((q, ROW_CORNER));
     }
     let name = who(p, t);
     let (when, last) = t.last().map_or((String::new(), tr("New message").to_string()), |l| (ago(st, l.at / 1000), briefly(l)));
     line(ui, q, new, &name, &when, &last, |ui, r| {
-        face(ui.p, &name, &name, r, 1.0);
+        face(ui.p, &c, &name, r, 1.0);
         if new {
             ui.p.circle(r.right() - 3.0, r.y + 4.0, 6.5, c.solid);
-            ui.p.circle(r.right() - 3.0, r.y + 4.0, 4.5, c.sign);
+            ui.p.circle(r.right() - 3.0, r.y + 4.0, 4.5, c.accent);
         }
     });
     let words = [if new { tr("Not read yet") } else { "" }, &name, &last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
@@ -566,7 +573,9 @@ fn linked(ui: &mut Ui, text: &str, para: &Rc<Para>, x: f32, y: f32, col: smooth_
     ui.p.para_with(para, x, y, col, &parts);
     for (from, to, url) in links {
         for r in para.covers(from, to).into_iter().filter(|r| r.w > 0.0) {
-            let s = ui.spot(r.offset(x, y).inset(-3.0, -1.0), &url, 6.0, Act::Url(url.clone()));
+            let r = r.offset(x, y);
+            underline(ui, r, link);
+            let s = ui.spot(r.inset(-3.0, -1.0), &url, 6.0, Act::Url(url.clone()));
             s.tip = Some(site(&url).into());
         }
     }
@@ -586,9 +595,9 @@ struct Leaf<'a> {
 fn leaf<'a>(sh: &Shared, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a> {
     let room = w - 2.0 * EDGE;
     let some = |s: &str, size, weight| if s.is_empty() { None } else { sh.para(s, size, weight, room) };
-    let title = some(&n.title, 18.0, 600);
+    let title = some(&n.title, 17.0, 600);
     let body_y = 8.0 + title.as_ref().map_or(0.0, |t| t.h + 6.0);
-    let body = some(&n.body, 14.0, 400);
+    let body = some(&n.body, 13.5, 400);
     let (mut x, mut y) = (EDGE, body_y + body.as_ref().map_or(0.0, |b| b.h) + 16.0);
     let mut actions = vec![];
     for a in n.actions.iter().filter(|_| here) {
@@ -602,7 +611,7 @@ fn leaf<'a>(sh: &Shared, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a>
     y += if actions.is_empty() { 0.0 } else { 48.0 };
     let mut said = vec![];
     for (_, words) in p.said.iter().filter(|s| s.0 == n.id) {
-        let para = sh.para(words, 14.0, 400, most(w) - 26.0);
+        let para = sh.para(words, 13.5, 400, most(w) - 26.0);
         let h = para.as_ref().map_or(0.0, |p| p.h + 16.0);
         said.push((Text { words: words.clone(), way: Way::Sent, ..Default::default() }, para, y));
         y += h + 3.0;
@@ -684,7 +693,7 @@ fn sheet<'a>(sh: &Shared, st: &State, p: &Phone, t: &'a Thread, w: f32) -> Sheet
             pieces.push((Piece::From(p.people.call(&says(x))), y));
             y += 17.0;
         }
-        let para = if x.words.is_empty() { None } else { sh.para(&x.words, 14.0, 400, most - 26.0) };
+        let para = if x.words.is_empty() { None } else { sh.para(&x.words, 13.5, 400, most - 26.0) };
         let h = para.as_ref().map_or(0.0, |p| p.h + 16.0) + files(x);
         pieces.push((Piece::Bubble(x, para, h), y));
         y += h + 3.0;
@@ -716,16 +725,16 @@ fn talk_body(ui: &mut Ui, p: &Phone, t: &Thread) {
         match piece {
             Piece::Older(coming) => {
                 let label = if coming { tr("One moment…") } else { tr("Older messages") };
-                let w = ui.p.measure(label, 13.0, 600) + 32.0;
+                let w = ui.p.measure(label, 12.5, 600) + 32.0;
                 let r = rect(a.cx() - w / 2.0, y, w, 30.0);
                 if coming {
-                    ui.center(label, r, 13.0, 400, c.faint);
+                    ui.center(label, r, 12.5, 400, c.faint);
                 } else {
                     ui.button(r, None, label, Kind::Quiet, Act::Phone(OnPhone::Older));
                 }
             }
-            Piece::Day(d) => ui.center(&d, rect(EDGE, y, room, 18.0), 12.0, 600, c.faint),
-            Piece::From(name) => ui.text(&name, rect(EDGE + 12.0, y, room, 16.0), 12.0, 600, c.dim),
+            Piece::Day(d) => ui.center(&d, rect(EDGE, y, room, 18.0), 11.5, 600, c.faint),
+            Piece::From(name) => ui.text(&name, rect(EDGE + 12.0, y, room, 16.0), 11.5, 600, c.dim),
             Piece::After(words, out, bad) => {
                 let (r, col) = (rect(EDGE + 6.0, y, room - 12.0, 16.0), if bad { c.bad } else { c.faint });
                 if out {
@@ -748,13 +757,13 @@ fn bubble(ui: &mut Ui, x: &Text, para: Option<Rc<Para>>, r: Rect) {
     let mut y = r.y;
     for (i, f) in x.files.iter().enumerate() {
         if f.small.is_empty() {
-            let w = ui.p.measure(kind(f), 13.0, 600) + 46.0;
+            let w = ui.p.measure(kind(f), 12.5, 600) + 46.0;
             let q = place(w, y, CHIP);
-            ui.p.fill(q, q.h / 2.0, c.track);
+            ui.p.fill(q, 11.0, c.track);
             let mut q = q.inset(12.0, 0.0);
             ui.p.icon(g::FILE, q.cut_left(16.0), 14.0, c.dim);
             q.cut_left(6.0);
-            ui.text(kind(f), q, 13.0, 600, c.text);
+            ui.text(kind(f), q, 12.5, 600, c.text);
             y += CHIP + 4.0;
             continue;
         }
@@ -773,10 +782,10 @@ fn bubble(ui: &mut Ui, x: &Text, para: Option<Rc<Para>>, r: Rect) {
     let Some(para) = para else { return };
     let wide = para.covers(0, x.words.chars().count()).iter().map(|r| r.right()).fold(0.0, f32::max).ceil();
     let q = place(wide + 26.0, y, para.h + 16.0);
-    let (back, front) = if out { (c.fill, c.on_fill) } else { (c.track, c.text) };
+    let (back, front) = if out { (c.accent, c.on_accent) } else { (c.track, c.text) };
     ui.p.fill(q, 16.0, if x.way == Way::Waiting { back.alpha(0.6) } else { back });
     let s = ui.spot(q, &x.words, 16.0, Act::None);
     s.alt = Act::Open(What::Menu(Menu::Words(x.words.clone())));
     s.glow = None;
-    linked(ui, &x.words, &para, q.x + 13.0, q.y + 8.0, front, if out { c.on_fill } else { c.accent });
+    linked(ui, &x.words, &para, q.x + 13.0, q.y + 8.0, front, if out { c.on_accent } else { c.accent });
 }

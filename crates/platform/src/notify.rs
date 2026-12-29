@@ -3,7 +3,7 @@ use crate::sqlite::Db;
 use crate::util::Bell;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks, Soon};
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{asks, click_named, face, lines, session, source, tag_words, Click, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -15,12 +15,14 @@ use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, CLSCTX_LOCAL_SERVER};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
+use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub id: u32,
     pub app: String,
@@ -30,8 +32,19 @@ pub struct Note {
     /// Seconds since 1970, UTC.
     pub at: i64,
     pub face: Option<Face>,
-    /// Where a click leads, when the notification says so itself.
-    pub link: Option<String>,
+    pub click: Option<Click>,
+    /// The website, when a browser passes on what one of them says.
+    pub source: Option<String>,
+    /// The tray icon it came with, whose program wants to know about a click.
+    pub tray: Option<crate::tray::Icon>,
+    /// It waits for an answer, which only the banner of Windows can take.
+    pub asks: bool,
+}
+impl Note {
+    /// The program, and the website if there is one.
+    pub fn whole_sender(&self) -> String {
+        self.source.as_ref().map_or_else(|| self.app.clone(), |s| format!("{} · {s}", self.app))
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -43,31 +56,31 @@ pub enum Event {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     Look,
+    /// Something was written, or is being written.
+    Changed,
     Remove(u32),
     Clear,
-    /// Something may have been written.
-    Changed,
     /// The end of it. Without this it goes on, even when nobody can ask for anything any more.
     Stop,
 }
 
-/// How long to wait before looking again when there is something to wait for, and when there is not.
-const TURN: Duration = Duration::from_millis(1500);
-const IDLE: Duration = Duration::from_secs(60);
+/// How long to wait before looking again when nothing gives a sign. Windows could tell when something is written to that
+/// folder, but does so many seconds late or not at all while it keeps the list open, so somebody has to go and see.
+pub(crate) const TURN: Duration = Duration::from_millis(1500);
 
 /// Windows counts tenths of a microsecond since 1601.
-const SECOND: i64 = 10_000_000;
-const EPOCH: i64 = 11_644_473_600;
+pub(crate) const SECOND: i64 = 10_000_000;
+pub(crate) const EPOCH: i64 = 11_644_473_600;
 
 /// The list that Windows itself keeps.
-fn database() -> Option<PathBuf> {
+pub(crate) fn database() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
 }
-type Stamp = (u64, SystemTime);
+pub(crate) type Stamp = (u64, SystemTime);
 type Mark = (Stamp, Option<Stamp>, [u8; 48]);
 /// Changes whenever a notification comes or goes, and costs next to nothing to ask for. The time in the
 /// folder lags behind, only an open file tells the real one.
-fn stamp() -> Option<Mark> {
+pub(crate) fn stamp() -> Option<Mark> {
     mark(&database()?)
 }
 fn mark(db: &Path) -> Option<Mark> {
@@ -92,25 +105,34 @@ fn read(known: &[Note]) -> Option<Vec<Note>> {
 }
 fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
     // One that has run out stays there for a while. Some are only good until Windows starts anew.
-    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
+    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END, n.\"Group\", n.Tag FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
+    // What the sender gave apart from the text, which then only says `{name}` in that place.
+    const VALUES: &CStr = c"SELECT Key, Value FROM NotificationData WHERE NotificationId = ?1";
     let mut out = vec![];
     for row in db.rows(ALL, (now + EPOCH) * SECOND)? {
-        let [id, xml, sender, at, boot] = <[String; 5]>::try_from(row).ok()?;
+        let [id, xml, sender, at, boot, group, tag] = <[String; 7]>::try_from(row).ok()?;
         // The clock may have been set a little since then.
         if boot.parse::<i64>().is_ok_and(|b| b != 0 && b.saturating_add(300 * SECOND) < booted) {
             continue;
         }
-        let mut lines = lines(&xml);
+        let id: u32 = id.parse().ok()?;
+        // Without that table there is still the text.
+        let values = if xml.contains('{') { db.rows(VALUES, id as i64).unwrap_or_default() } else { vec![] };
+        let values: Vec<(String, String)> = values.into_iter().filter_map(|r| <[String; 2]>::try_from(r).ok()).map(|[k, v]| (k, v)).collect();
+        let mut lines = lines(&xml, &values);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
         out.push(Note {
-            id: id.parse().ok()?,
+            id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
+            click: session(&sender, &group).map(Click::Open).or_else(|| click_named(&xml, &tag)),
             aumid: sender,
             title,
             body: lines.join("\n"),
             at: at.parse::<i64>().unwrap_or(0) / SECOND - EPOCH,
             face: face(&xml),
-            link: link(&xml),
+            source: source(&xml, &values),
+            asks: asks(&xml),
+            tray: None,
         });
     }
     Some(out)
@@ -137,8 +159,36 @@ fn ask(n: &UserNotification) -> Result<Note> {
         body: lines.join("\n"),
         at: n.CreationTime()?.UniversalTime / SECOND - EPOCH,
         face: None,
-        link: None,
+        click: None,
+        source: None,
+        // There is no telling, so Windows had better show it.
+        asks: true,
+        tray: None,
     })
+}
+
+/// Tell a program which of its notifications was clicked, so that it can go to the right place, as the banners of Windows
+/// do. It is started if it does not run. `false` when it named nobody to tell, or would not know what is meant.
+pub fn clicked(aumid: &str, click: &Click) -> bool {
+    let Some(class) = crate::apps::listener(aumid) else { return false };
+    let words = match click {
+        Click::Tell(words) => words.clone(),
+        Click::Named(tag) if by_name(&class) => tag_words(tag).unwrap_or_default(),
+        _ => return false,
+    };
+    !words.is_empty() && tell(&class, aumid, &words).is_ok()
+}
+/// Whether this class goes by the names of notifications. Electron writes this about each that it registers.
+fn by_name(class: &GUID) -> bool {
+    crate::util::reg_text(HKEY_CURRENT_USER, &format!(r"Software\Classes\CLSID\{{{class:?}}}"), "").is_some_and(|name| name == "Electron Notification Activator")
+}
+fn tell(class: &GUID, aumid: &str, words: &str) -> Result<()> {
+    unsafe {
+        let who: INotificationActivationCallback = CoCreateInstance(class, None, CLSCTX_LOCAL_SERVER)?;
+        // It may come to the front.
+        let _ = CoAllowSetForegroundWindow(&who, None);
+        who.Activate(&HSTRING::from(aumid), &HSTRING::from(words), &[])
+    }
 }
 
 /// Removing or clearing a notification through the listener does not always take: Windows keeps handing
@@ -186,7 +236,7 @@ impl Drop for Key {
 
 /// Windows tells when something is written to the folder of the list, so nobody has to go and see. But it does so only
 /// once the file has reached the disk, which takes it seconds. What it writes in the registry, and its own banner, tell the
-/// same at once. If the folder tells nothing, this is a clock.
+/// same at once. Whatever none of them tells is seen a turn later.
 fn watch(tx: Sender<Cmd>) {
     crate::util::thread("notifications-watch", move || unsafe {
         let what = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME;
@@ -195,21 +245,19 @@ fn watch(tx: Sender<Cmd>) {
         loop {
             let of = [folder, senders.as_ref().map(|k| k.1.handle()), BANNER.as_ref().map(Bell::handle)];
             let all: Vec<(usize, HANDLE)> = of.into_iter().enumerate().filter_map(|(i, h)| Some((i, h?))).collect();
-            let told = if all.is_empty() {
-                std::thread::sleep(TURN);
-                None
-            } else {
-                let r = WaitForMultipleObjects(&all.iter().map(|h| h.1).collect::<Vec<_>>(), false, if folder.is_some() { INFINITE } else { TURN.as_millis() as u32 });
-                all.get(r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize).map(|h| h.0)
-            };
-            match told {
+            if all.is_empty() {
+                break;
+            }
+            let r = WaitForMultipleObjects(&all.iter().map(|h| h.1).collect::<Vec<_>>(), false, INFINITE);
+            match all.get(r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize).map(|h| h.0) {
                 Some(0) => {
                     if let Some(h) = folder.take_if(|h| FindNextChangeNotification(*h).is_err()) {
                         let _ = FindCloseChangeNotification(h);
                     }
                 }
                 Some(1) => drop(senders.take_if(|k| !k.arm())),
-                _ => {}
+                Some(_) => {}
+                None => break,
             }
             if tx.send(Cmd::Changed).is_err() {
                 break;
@@ -240,20 +288,22 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
         let mut gone: HashSet<u32> = HashSet::new();
-        let (mut looks, mut soon, mut before) = (Looks::default(), Soon::default(), Instant::now());
+        let (mut looks, mut soon) = (Looks::default(), Soon::default());
         loop {
             // The change event only works for packaged apps, so see whether something was written. Now and then look
             // anyway: some run out.
-            let turn = if looks.quiet() { IDLE.saturating_sub(before.elapsed()) } else { TURN };
-            match rx.recv_timeout(soon.wait(Instant::now()).map_or(turn, |s| s.min(turn))) {
+            match rx.recv_timeout(soon.wait(Instant::now()).map_or(TURN, |s| s.min(TURN))) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
                     looks.again();
                 }
                 Ok(Cmd::Clear) => {
-                    let _ = l.ClearNotifications();
-                    gone.extend(last.iter().map(|n| n.id));
+                    // `ClearNotifications` finds nothing unless the program was installed as a package.
+                    for n in &last {
+                        let _ = l.RemoveNotification(n.id);
+                        gone.insert(n.id);
+                    }
                     looks.again();
                 }
                 Ok(Cmd::Look) => looks.again(),
@@ -263,14 +313,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 Ok(Cmd::Stop) | Err(_) => break,
             }
             soon.looked(Instant::now());
-            if before.elapsed() >= IDLE {
-                looks.again();
-            }
             // Before the look: what is written during it counts for the next one.
             if !looks.due(stamp()) {
                 continue;
             }
-            before = Instant::now();
             let access = l.GetAccessStatus();
             if !allowed(access.clone()) {
                 // It can be taken back at any time. No answer is not a no.
@@ -333,25 +379,69 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Notifications::*;
 
+    /// Stands for a program that listens to clicks.
+    #[implement(INotificationActivationCallback)]
+    struct Ear(std::sync::mpsc::Sender<(String, String)>);
+    impl INotificationActivationCallback_Impl for Ear_Impl {
+        fn Activate(&self, app: &PCWSTR, words: &PCWSTR, _: *const NOTIFICATION_USER_INPUT_DATA, _: u32) -> Result<()> {
+            let _ = unsafe { self.0.send((app.to_string()?, words.to_string()?)) };
+            Ok(())
+        }
+    }
+    #[implement(IClassFactory)]
+    struct Door(INotificationActivationCallback);
+    impl IClassFactory_Impl for Door_Impl {
+        fn CreateInstance(&self, _: Ref<IUnknown>, iid: *const GUID, out: *mut *mut std::ffi::c_void) -> Result<()> {
+            unsafe { self.0.query(iid, out).ok() }
+        }
+        fn LockServer(&self, _: BOOL) -> Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn the_program_hears_of_a_click() {
+        let class = GUID::from_u128(0x3f0c1a52_7d6e_4b1c_9a57_52c1d90e6b11 ^ std::process::id() as u128);
+        let (tx, rx) = channel();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            assert!(tell(&class, "Some.App", "a").is_err(), "nobody listens yet");
+            let door: IClassFactory = Door(Ear(tx).into()).into();
+            let open = CoRegisterClassObject(&class, &door, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE).unwrap();
+            tell(&class, "Some.App", "action=open&chat=7").unwrap();
+            CoRevokeClassObject(open).unwrap();
+        }
+        assert_eq!(rx.try_recv().unwrap(), ("Some.App".to_string(), "action=open&chat=7".to_string()));
+    }
     #[test]
     fn only_current_toasts_are_read() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         assert!(notes(&db, 0, 0, &[]).is_none(), "a list that looks different is not an empty one");
         for sql in [
             c"CREATE TEMP TABLE NotificationHandler (RecordId, PrimaryId)",
-            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId)",
+            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId, \"Group\", Tag)",
             c"INSERT INTO NotificationHandler VALUES (1, 'Some.App')",
-            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000
+            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000, NULL, NULL
               FROM (VALUES (1, 'toast', 1001, 0, 100), (2, 'toast', 1000, 0, 500), (3, 'toast', -11644473600, 1, 500), (4, 'toast', NULL, 'TRUE', 0), (5, 'badge', 1001, 0, 500),
                             (6, 'toast', NULL, 1, 100), (7, 'toast', NULL, 'TRUE', 100), (8, 'toast', NULL, 1, 450))",
         ] {
             db.rows(sql, 0).unwrap();
         }
-        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None };
+        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
         assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, ..known });
+        for sql in [
+            c"CREATE TEMP TABLE NotificationData (NotificationId, Key, Value)",
+            c"INSERT INTO NotificationData VALUES (1, 'who', 'Jan'), (3, 'who', 'Ola')",
+            c"UPDATE Notification SET Payload = replace(Payload, 'Hi', '{who}')",
+        ] {
+            db.rows(sql, 0).unwrap();
+        }
+        let all = notes(&db, 1000, 500 * SECOND, &[]).unwrap();
+        assert_eq!(all.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Jan", "Ola", "{who}", "{who}"]);
     }
 
     #[test]

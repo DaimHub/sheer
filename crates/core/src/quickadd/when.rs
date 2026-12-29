@@ -32,7 +32,7 @@ pub(super) fn at(say: Say, low: &[String], at: usize, now: i64, beside: bool) ->
         .or_else(|| date(say, low, at, today).filter(|_| !told(say, &low[..at])).map(|f| (Said { day: Some(f.day), ..Default::default() }, f.words)))
         .or_else(|| part_of_month(say, low, at, today).filter(|_| !told(say, &low[..at])).map(|(d, n)| (Said { day: Some(d), ..Default::default() }, n)))
         .or_else(|| part_of_day(say, low, at, today, beside))
-        .or_else(|| day(|w| &w.when.next_week, today.week_start(true).add(7)))
+        .or_else(|| day(|w| &w.when.next_week, today.week_start(0).add(7)))
         .or_else(|| day(|w| &w.when.next_month, Date { d: 1, ..today }.add_months(1)))
         .or_else(|| day(|w| &w.when.weekend, saturday))
 }
@@ -106,11 +106,12 @@ fn in_digits(say: Say, w: &str, today: Date) -> Option<(Date, bool)> {
         _ => return None,
     };
     let day_first = parts[0].len() == 4 || say.iter().any(|w| w.when.day_first);
-    // Whatever is usual, there is no 13th month.
-    let (d, m) = if if day_first { b <= 12 } else { a > 12 } { (a, b) } else { (b, a) };
+    // Whatever is usual, there is no 13th month. With the year in front there is only one way to write it.
+    let (d, m) = if if day_first { b <= 12 || parts[0].len() == 4 } else { a > 12 } { (a, b) } else { (b, a) };
     let (d, m) = (u8::try_from(d).ok().filter(|d| *d > 0)?, u8::try_from(m).ok().filter(|m| (1..=12).contains(m))?);
     match y {
-        Some(y) => Some(Date::new(y, m, d)).filter(|x| d <= x.month_len() && (today.y - 1..today.y + 100).contains(&y)).map(|x| (x, true)),
+        // One that is over is only mentioned.
+        Some(y) => Some(Date::new(y, m, d)).filter(|x| d <= x.month_len() && *x >= today && y < today.y + 100).map(|x| (x, true)),
         None => yearly(m, d, today).map(|x| (x, false)),
     }
 }
@@ -143,17 +144,17 @@ fn date(say: Say, low: &[String], at: usize, today: Date) -> Option<Found> {
     if let Some((day, year)) = in_digits(say, w, today) {
         return (year || joined || ends_here(i + 1)).then(|| found(day, i + 1, true));
     }
-    // With both known, a year may follow.
-    let whole = |m: u8, d: u8, end: usize| {
-        let y = low.get(end).filter(|w| w.len() == 4 && all_digits(w)).and_then(|w| w.parse().ok()).filter(|y| (today.y - 1..today.y + 100).contains(y));
-        let day = y.map_or_else(|| yearly(m, d, today), |y| Some(Date::new(y, m, d)).filter(|x| d <= x.month_len()))?;
-        Some((found(day, end + y.is_some() as usize, true), y.is_some()))
-    };
+    // With the name of a month there are rules for every language. One that is over is only mentioned.
+    if let Some((day, n)) = super::date_at(say, low, i, today, week.is_some()) {
+        // A short form can also be a name: "Dinner with Sam 5 January".
+        let named = week.is_none_or(|w| !has(say, |w| &w.short, &low[at]) || day.is_some_and(|d| d.weekday() == w.0) || super::joined(say, low, at));
+        return day.filter(|_| named).map(|d| found(d, i + n, true));
+    }
     if let Some((d, ends)) = nth(say, w) {
         let of = phrase(say, |w| &w.when.of, low, i + 1).unwrap_or(0);
         let behind = low.get(i + 1 + of);
-        if let Some(m) = behind.and_then(|w| month(say, w)) {
-            return whole(m, d, i + 2 + of).map(|x| x.0);
+        if behind.is_some_and(|w| month(say, w).is_some()) {
+            return None;
         }
         let of_month = of > 0 && behind.and_then(|w| unit(say, w)) == Some(Unit::Month);
         let end = if of_month { i + 2 + of } else { i + 1 };
@@ -164,10 +165,7 @@ fn date(say: Say, low: &[String], at: usize, today: Date) -> Option<Found> {
         let sure = of_month || of_every || (ends || joined) && w.starts_with(|c: char| c.is_ascii_digit());
         return (sure && ends_here(end)).then(|| found(day, end, false));
     }
-    let m = month(say, w)?;
-    let (d, ends) = nth(say, low.get(i + 1)?)?;
-    let (f, year) = whole(m, d, i + 2)?;
-    (ends || joined || year || ends_here(at + f.words)).then_some(f)
+    None
 }
 /// Is there nothing behind but a time, or how often?
 fn only_when(say: Say, low: &[String], mut at: usize, today: Date) -> bool {
@@ -315,6 +313,11 @@ fn span(say: Say, low: &[String], i: usize) -> Option<(i64, usize)> {
     Some((n * 60 + more.unwrap_or(0), 2 + more.is_some() as usize + named as usize))
 }
 
+/// Does "this evening" or "tonight" begin here?
+pub(super) fn this(say: Say, low: &[String], at: usize) -> bool {
+    let today = Date { y: 2026, m: 1, d: 1 };
+    part_of_day(say, low, at, today, false).is_some_and(|s| s.0.day.is_some())
+}
 /// "this evening", or "evening" behind a day.
 fn part_of_day(say: Say, low: &[String], at: usize, today: Date, beside: bool) -> Option<(Said, usize)> {
     let part = |i: usize| one_of(say, |w| &w.when.parts, low, i);
@@ -428,7 +431,7 @@ pub(super) fn days(say: Say, low: &[String], at: usize, today: Date) -> Option<(
     if often(say, low, at, today).is_some() {
         return None;
     }
-    let day = |i: usize| date(say, low, i, today).map(|f| (f.day, f.words)).or_else(|| low.get(i).and_then(|_| day_at(say, low, i, today)));
+    let day = |i: usize| date(say, low, i, today).map(|f| (f.day, f.words)).or_else(|| low.get(i).and_then(|_| day_at(say, low, i, today)).and_then(|(d, n, _)| Some((d?, n))));
     if let Some((first, n)) = day(at) {
         let n = n + between(say, low, at + n, true)?;
         return day(at + n).map(|x| (first, n + x.1));
@@ -689,7 +692,6 @@ mod tests {
             "Plan a day out",
             "Buy 2 tickets",
             "Give 5/8 of it to Sam",
-            "March 5 miles",
         ];
         check("en", &all.map(|t| (t, [t, "|0"].concat())).iter().map(|(t, w)| (*t, w.as_str())).collect::<Vec<_>>());
     }

@@ -145,7 +145,7 @@ fn back((b, was): (desk::Place, Place), m: &Monitor) -> desk::Place {
 impl App {
     /// Call when everything else is there.
     pub fn begin_tiles(&mut self) {
-        self.st.tiles.kept = store::load(&file("tiles.json"));
+        self.st.tiles.kept = store::load(&file(crate::app::TILES));
         if self.trial() {
             // Whoever only tries it out has not asked for anything yet.
             self.st.tiles.kept.iter_mut().for_each(|s| s.on = false);
@@ -207,14 +207,17 @@ impl App {
     /// What there is to share of a screen: not the taskbar, and not our own bar if it always stays. One that hides by itself
     /// leaves for windows that share the screen as it does for one that is maximised. And the space around the windows.
     fn ground(&self, m: &Monitor) -> (Place, Gap) {
-        let (l, mut t, r, mut b) = taskbar::work_area(m.id).unwrap_or((m.x, m.y, m.x + m.w, m.y + m.h));
+        let (mut l, mut t, mut r, mut b) = taskbar::work_area(m.id).unwrap_or((m.x, m.y, m.x + m.w, m.y + m.h));
         // The status bar never hides, so it is off this even when Windows does not know of it.
         t = self.screen(m.id).map_or(t, |s| t.max(s.under(&self.st)));
-        if let Some(s) = self.screen(m.id).filter(|_| self.st.cfg.bar.hide == Hide::Never) {
+        let stays = self.st.cfg.bar.hide_on(self.st.key(m.id)) == Hide::Never;
+        if let Some(s) = self.screen(m.id).filter(|_| stays) {
             let bar = s.area(&self.st);
             match self.st.edge() {
                 Edge::Bottom => b = b.min(bar.1),
                 Edge::Top => t = t.max(bar.3),
+                Edge::Left => l = l.max(bar.2),
+                Edge::Right => r = r.min(bar.0),
             }
         }
         let (cfg, px) = (&self.st.cfg.tiles, |n: u32| (n as f32 * m.scale).round() as i32);
@@ -281,7 +284,7 @@ impl App {
         let front = self.front_tile().filter(|_| !self.game).map(|f| f.0);
         let colour = match self.st.cfg.tiles.outline.as_str() {
             TilesCfg::NO_LINE => None,
-            c => Some(Color::parse(c).unwrap_or(self.st.deep.sign)),
+            c => Some(Color::parse(c).unwrap_or(self.st.deep.accent)),
         };
         // With something of ours in front, like the settings, the line stays where it was. Nobody could see what they change
         // about it otherwise.
@@ -318,7 +321,7 @@ impl App {
             let scale = self.tiling.screens.iter().find(|s| s.0.id == at)?.0.scale;
             Some((Around { win, seen: os::seen(win)?, scale }, line))
         });
-        wins::follow(front.filter(|_| line.is_some()).unwrap_or(0));
+        wins::every_step(front.filter(|_| line.is_some()).unwrap_or(0));
         if self.tiling.ring.is_none() && to.is_some() {
             self.tiling.ring = Ring::new(&self.gfx).ok();
         }
@@ -817,7 +820,7 @@ impl App {
         let (win, was) = (h.win, h.was);
         let Some(is) = os::seen(win).filter(|_| os::in_hand(win)) else { return self.tile_dropped(win) };
         let moves = h.moved || moved(was, is);
-        let to = if moves { self.aim(win) } else { None };
+        let to = if moves { self.aim_at(win) } else { None };
         if let Some(h) = &mut self.tiling.held {
             (h.moved, h.to) = (moves, to);
         }
@@ -825,7 +828,7 @@ impl App {
         self.later(Tick::Drag, DRAG);
     }
     /// The place under the pointer, if it is not the one the window has already.
-    fn aim(&self, h: isize) -> Option<Aim> {
+    fn aim_at(&self, h: isize) -> Option<Aim> {
         let at = self.pointer();
         let (m, key) = self.tiling.screens.iter().find(|s| inside(all_of(&s.0), at))?;
         if !self.st.tiles.of(key).on || self.covered.contains(&m.id) {

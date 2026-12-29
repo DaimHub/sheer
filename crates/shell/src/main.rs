@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod ask;
 mod claude;
 mod clips;
 mod desk;
@@ -24,6 +25,7 @@ mod pick;
 mod render;
 mod ring;
 mod search;
+mod start;
 mod state;
 mod storm;
 mod surface;
@@ -36,7 +38,7 @@ mod update;
 mod views;
 mod win;
 
-use smooth_platform::{pointer, taskbar, util};
+use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
@@ -90,10 +92,7 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try"),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0), arg(2) == "--try"),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
-        "--restore" => {
-            pointer::restore();
-            taskbar::restore();
-        }
+        "--restore" => guard::restore(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
@@ -125,12 +124,11 @@ fn run(trial: bool) {
         if guard::sent() {
             return;
         }
-        // The other copy may be about to end. Then this one takes its place.
-        match win::call(win::Call::Show) {
-            Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
-            _ if since.elapsed() > Duration::from_secs(5) => return,
-            _ => std::thread::sleep(Duration::from_millis(50)),
+        // One that is about to end no longer answers. Then this one takes its place.
+        if win::call(win::Call::Show).is_some() || since.elapsed() > Duration::from_secs(5) {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     let early = ui::early();
     let var = |k: &str| std::env::var(k).ok();
@@ -145,19 +143,25 @@ fn run(trial: bool) {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
-        let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
+        let _ = std::fs::write(util::data_dir().join("crash.txt"), &text);
         before(p);
+        // Our own threads have names, and each does one thing. That one ends then or begins again, and the rest goes on. But there is
+        // no way back up through Windows, where that has called one of them.
+        if std::thread::current().name().is_none_or(|n| n == "main") || text.contains("cannot unwind") {
+            fallen()
+        }
     }));
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app::start(how, early))) {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            guard::give_back(PATIENCE);
-            install::failed(&e);
-            util::end(1);
-        }
-        Err(_) => {
-            guard::give_back(PATIENCE);
-            util::end(guard::PANIC as i32);
-        }
+    if let Err(e) = app::start(how, early) {
+        guard::give_back(PATIENCE);
+        install::failed(&e);
+        util::end(1);
     }
+}
+
+/// The program cannot go on. What is on its way to the disk still gets there, and Windows gets everything back. Its guard sees how
+/// it ended, and starts it again.
+fn fallen() -> ! {
+    smooth_core::store::finish_writing();
+    guard::give_back(PATIENCE);
+    util::end(guard::PANIC as i32)
 }

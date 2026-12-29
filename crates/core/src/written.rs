@@ -1,6 +1,6 @@
 //! What is written in a picture, as text that can be searched and copied. Windows finds the words; how they go together is
 //! decided here.
-use crate::stash::secret;
+use crate::secrets::looks_secret;
 
 /// A line as Windows found it: how high it stands in the picture, and its words.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,7 +37,7 @@ pub fn text(lines: &[Line]) -> String {
     let mut end = None;
     for l in lines {
         let line = joined(&l.words);
-        if line.is_empty() || secret(&line) {
+        if line.is_empty() || looks_secret(&line) {
             continue;
         }
         if let Some(end) = end {

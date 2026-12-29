@@ -1,11 +1,10 @@
 //! The status bar along the top of the screen: what is on it is up to the user, as is how it looks.
 use crate::state::{Act, Menu, OnDiscord, OnMail, OnPhone, State, What};
 use crate::ui::{bytes, draw_sprite, g, Ctx, Ui};
-use crate::views::{bar, bar::Flow, widgets};
+use crate::views::{bar, bar::Flow, marks};
 use smooth_compose::painter::Shared;
 use smooth_core::color::Palette;
-use smooth_core::config::{DiskShows, Island, Isles};
-use smooth_core::date::Date;
+use smooth_core::config::{Bar, DiskShows, Island, Isles};
 use smooth_core::i18n::{span, tr};
 use smooth_core::signs::{self, Room, Sides, Sign, Stands, Want};
 use smooth_core::{rect, Between, Rect};
@@ -46,7 +45,7 @@ fn lane(st: &State) -> (f32, f32) {
 }
 fn flow<'u, 'a, 'p>(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, c: Palette, (x, y): (f32, f32)) -> Flow<'u, 'a, 'p> {
     let (top, h) = lane(st);
-    Flow { ui, sh, c, x, y: y + top, h, k: size(st), air: if has_isles(st) { PART } else { bar::PART }, reach: (0.0, 0.0) }
+    Flow { ui, sh, c, x, y: y + top, h, down: false, k: size(st), air: if has_isles(st) { PART } else { bar::PART }, reach: (0.0, 0.0) }
 }
 fn ends(st: &State, ctx: Ctx) -> (f32, f32) {
     let end = if has_isles(st) { air(st) + 2.0 + AIR } else { END };
@@ -98,11 +97,11 @@ pub struct Rooms {
     pub up: Room,
 }
 impl Rooms {
-    pub fn say(&mut self, s: &smooth_platform::stats::Stats) {
+    pub fn say(&mut self, cfg: &Bar, s: &smooth_platform::stats::Stats) {
         self.cpu.say(&bar::percent(s.cpu));
-        self.disk.say(&bar::percent(s.disks.first().map_or(0.0, |d| d.busy)));
-        self.down.say(&bar::speed(s.down));
-        self.up.say(&bar::speed(s.up));
+        self.disk.say(&bar::percent(bar::disk_of(cfg, &s.disks).map_or(0.0, |d| d.busy)));
+        self.down.say(&bar::speed(cfg, s.down));
+        self.up.say(&bar::speed(cfg, s.up));
     }
 }
 
@@ -110,7 +109,7 @@ impl Rooms {
 fn isle(ui: &mut Ui, x: f32, w: f32) {
     let (c, (top, h)) = (ui.c, lane(ui.st));
     let r = rect(x, ui.p.area().y + 1.0 + top, w, h);
-    ui.p.fill(r, h / 2.0, c.tint[0]);
+    ui.p.fill(r, h / 2.0, c.tint.0);
     // A little lighter than the glass, so that there is one in front of something dark too.
     ui.p.fill(r, h / 2.0, c.card);
     ui.p.stroke(r, h / 2.0, 1.0, c.line);
@@ -123,7 +122,7 @@ pub fn draw(ui: &mut Ui) {
     let (left, top) = (a.x + 1.0, a.y + 1.0);
     if has_isles(st) {
         // What is read on an island has that behind it, not the glass of the bar.
-        ui.c = st.dyed(st.isles_glass(), super::own_hue(st, &What::Top));
+        ui.c = st.dyed(st.isles_glass(), super::own_hue(st, &What::Top, ctx.monitor));
         ui.p.halo = ui.c.halo;
     }
     let c = ui.c;
@@ -198,7 +197,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
     // One that says the same as an island of the bar, and leads to the same.
     let as_island = |f: &mut Flow, draw: &dyn Fn(&mut Flow)| {
         let Some((i, (label, act))) = sign.island().and_then(|i| Some((i, bar::whole(st, i)?))) else { return };
-        bar::part(f, &label, bar::detail(st, i), act, None, draw);
+        bar::chunk(f, &label, bar::detail(st, i), act, draw);
     };
     let s = &st.stats;
     match sign {
@@ -230,7 +229,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             let Some(t) = &st.track else { return };
             let says = if t.artist.is_empty() { t.title.clone() } else { format!("{} – {}", t.title, t.artist) };
             let glyph = if t.playing { g::PLAY } else { g::PAUSE };
-            name_of(f, &says, 600, if t.playing { c.text } else { c.dim }, SONG.min(room), Some(glyph), Act::Toggle(What::Home));
+            name_of(f, &says, 600, if t.playing { c.text } else { c.dim }, SONG.min(room), Some(glyph), Act::Toggle(What::Player));
         }
         Sign::Cpu => as_island(f, &|f| {
             f.icon(g::CPU, 13.5, c.dim);
@@ -244,7 +243,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             f.text(&bar::percent(v), 13.0, 600, if v > 0.8 { bar::load_color(&c, v) } else { c.text });
         }),
         Sign::Disk => as_island(f, &|f| {
-            let d = s.disks.first().cloned().unwrap_or_default();
+            let d = bar::disk(st).unwrap_or_default();
             f.icon(g::DISK, 13.5, c.dim);
             f.gap(5.0);
             match st.cfg.bar.disk {
@@ -255,22 +254,29 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
         Sign::Network => as_island(f, &|f| {
             for (i, (glyph, v, room)) in [("↓", s.down, &st.rooms.down), ("↑", s.up, &st.rooms.up)].into_iter().enumerate() {
                 f.gap(if i > 0 { 9.0 } else { 0.0 });
-                f.text(glyph, 13.0, 600, c.dim);
+                f.text(glyph, 12.5, 600, c.dim);
                 f.gap(3.0);
-                f.sized(&bar::speed(v), room.like(), 13.0, 400, c.text);
+                f.sized(&bar::speed(&st.cfg.bar, v), room.like(), 13.0, 400, c.text);
             }
         }),
         Sign::Ai => as_island(f, &|f| {
-            let all: Vec<_> = bar::on_bar(st).collect();
+            let all: Vec<_> = bar::on_bar(st).filter(|(p, w)| !w.is_empty() || p.balance.is_some()).collect();
+            let mark = |f: &mut Flow, maker: &str| f.add(16.0 * k, |ui, r| marks::draw(ui.p, maker, r.center(16.0 * k, 16.0 * k), c.text));
             if all.is_empty() {
-                f.add(16.0 * k, |ui, r| widgets::maker(ui, "Claude", r.center(16.0 * k, 16.0 * k)));
+                mark(f, "Claude");
             }
-            for (i, (p, w)) in all.iter().enumerate() {
-                let v = w.used / 100.0;
+            for (i, (p, windows)) in all.iter().enumerate() {
                 f.gap(if i > 0 { 9.0 } else { 0.0 });
-                f.add(16.0 * k, |ui, r| widgets::maker(ui, &p.maker, r.center(16.0 * k, 16.0 * k)));
-                f.gap(5.0);
-                f.text(&bar::percent(st.cfg.ai.shown(v)), 13.0, 600, if v > 0.8 { bar::load_color(&c, v) } else { c.text });
+                mark(f, &p.maker);
+                for (n, w) in windows.iter().enumerate() {
+                    let (v, quiet) = (w.used / 100.0, if n > 0 { c.dim } else { c.text });
+                    f.gap(if n > 0 { 6.0 } else { 5.0 });
+                    f.text(&bar::percent(st.cfg.ai.shown(v)), 13.0, 600, if v > 0.8 { bar::load_color(&c, v) } else { quiet });
+                }
+                if let Some(b) = p.balance.as_ref().filter(|_| windows.is_empty()) {
+                    f.gap(5.0);
+                    f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
+                }
             }
             if let Some((says, waits)) = super::claude::light(st) {
                 let col = if waits { c.warn } else { c.accent };
@@ -281,7 +287,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             }
         }),
         Sign::Github => as_island(f, &|f| {
-            let today = Date::of(st.now);
+            let today = st.today();
             f.icon(g::CODE, 13.5, c.dim);
             f.gap(5.0);
             f.text(&st.github.iter().find(|d| d.0 == today).map_or(0, |d| d.2).to_string(), 13.0, 600, c.text);
@@ -289,14 +295,14 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
         Sign::ScreenTime => as_island(f, &|f| {
             f.icon(g::SCREEN, 13.5, c.dim);
             f.gap(5.0);
-            f.text(&span(st.screen.total(Date::of(st.now))), 13.0, 600, c.text);
+            f.text(&span(st.screen.total(st.today())), 13.0, 600, c.text);
         }),
         Sign::Mail => {
             let (n, stuck) = (st.mail.news(), st.mail.stuck().is_some());
-            bar::part(f, tr("Mails"), bar::detail(st, Island::Mail), Act::Mail(OnMail::Show), None, |f| {
+            bar::chunk(f, tr("Mails"), bar::detail(st, Island::Mail), Act::Mail(OnMail::Show), |f| {
                 f.icon(
                     g::MAIL,
-                    14.0,
+                    13.5,
                     if stuck {
                         c.warn
                     } else if n > 0 {
@@ -314,7 +320,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
         Sign::Phone if st.cfg.phone.on => {
             let p = st.phone.ready();
             let news = p.map_or(0, super::phone::news);
-            bar::part(f, tr("Phone"), bar::detail(st, Island::Phone), Act::Phone(OnPhone::Show), None, |f| {
+            bar::chunk(f, tr("Phone"), bar::detail(st, Island::Phone), Act::Phone(OnPhone::Show), |f| {
                 f.icon(g::PHONE, 13.5, if p.is_some() { c.text } else { c.faint });
                 if let Some(b) = p.and_then(|p| p.battery) {
                     f.gap(4.0);
@@ -336,10 +342,10 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             }
             let silent = d.now.voice.silent();
             let says = super::discord::title(d);
-            bar::part(f, tr("Call in Discord"), says.clone(), Act::Discord(OnDiscord::Show), None, |f| {
+            bar::chunk(f, tr("Call in Discord"), says.clone(), Act::Discord(OnDiscord::Show), |f| {
                 f.icon(
                     if silent { g::MIC_OFF } else { g::MIC },
-                    14.0,
+                    13.5,
                     if silent {
                         c.bad
                     } else if d.heard() {
@@ -354,14 +360,18 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             });
         }
         Sign::Tray => {
-            for i in bar::pinned_tray(st) {
+            for i in st.tray_pins() {
                 f.add(24.0 * k, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0 * k, r.h.min(24.0 * k))));
             }
         }
-        Sign::Home => bar::way_home(f, st),
+        Sign::Home => bar::way_home(f, st, None),
         Sign::Weather => bar::weather(f, st),
-        Sign::Quick => bar::quick(f, st),
-        Sign::Clock => bar::clock(f, st),
+        Sign::Quick => {
+            bar::language(f, st);
+            bar::devices(f, st);
+            bar::quick(f, st);
+        }
+        Sign::Clock => bar::clock(f, st, true),
     }
 }
 /// The name of the front app of a screen, what that is, and whether it has the keyboard. Its first window that is not minimised

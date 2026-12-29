@@ -1,9 +1,9 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar and its mouse pointers come back.
-use smooth_platform::{pointer, taskbar, util, wins};
+use smooth_platform::{indicator, pointer, taskbar, util, wins};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
@@ -11,17 +11,17 @@ use windows::Win32::System::Threading::*;
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
 
-/// How many times in a row it has ended soon after its start, for the next one and its guard.
+/// How many times in a row it has crashed, for the next one and its guard.
 const FELL: &str = "SHEER_FELL";
+/// Crashes that are further apart have nothing to do with each other.
+const ROW: Duration = Duration::from_secs(60 * 60);
 
 /// Whether to start it again, and what the next one is told about how often it fell. Come back after a crash, but not in
-/// circles, and not when somebody ended it on purpose.
-fn again(code: u32, lived: i64, fell: u32) -> Option<u32> {
-    match code == PANIC || code >= 0xC000_0000 {
-        true if lived > 60 => Some(0),
-        true if fell < 2 => Some(fell + 1),
-        _ => None,
-    }
+/// circles, and not when somebody ended it on purpose. After the third in a row the taskbar stays with Windows.
+fn again(code: u32, lived: Duration, fell: u32) -> Option<u32> {
+    let crashed = code == PANIC || code >= 0xC000_0000;
+    let row = if lived < ROW { fell + 1 } else { 1 };
+    (crashed && row < 3).then_some(row)
 }
 
 /// Others that take the place of the taskbar: their file and their name. Two at once would pull at it, and at the keys,
@@ -50,8 +50,19 @@ pub fn outlast(pid: u32) -> bool {
 /// meantime is not touched: the guard gives it back once that one has ended too.
 pub fn give_back(time: Duration) {
     pointer::give_back();
+    indicator::restore();
     if other().is_none() {
         taskbar::give_back(time);
+    }
+}
+/// Everything this program has changed about Windows, for good and from any process. What is maximised takes the room there is then.
+pub fn restore() {
+    pointer::restore();
+    indicator::restore();
+    let rooms = taskbar::hidden().then(taskbar::Rooms::now);
+    taskbar::restore();
+    if let Some(rooms) = rooms {
+        rooms.follow_soon();
     }
 }
 
@@ -106,18 +117,19 @@ pub fn detach(pid: u32, trial: bool) {
     spawn("--watch", pid, trial, fell());
 }
 
-/// Wait until it has ended: what it says at the end, and for how many seconds it was watched.
-fn outlive(pid: u32) -> (u32, i64) {
+/// Wait until it has ended: what it says at the end, and for how long it was watched.
+fn outlive(pid: u32) -> (u32, Duration) {
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return (0, 0) };
+        // It may have ended before anybody could look. Then nobody knows how, but there is still something to put back.
+        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return (0, Duration::ZERO) };
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        let started = util::now();
+        let since = Instant::now();
         WaitForSingleObject(p, INFINITE);
         let mut code = 0;
         let _ = GetExitCodeProcess(p, &mut code);
         let _ = CloseHandle(p);
-        (code, util::now() - started)
+        (code, since.elapsed())
     }
 }
 /// The guard itself.
@@ -127,19 +139,29 @@ pub fn watch(pid: u32, trial: bool) {
     // Kept until this process ends.
     let _post = unsafe { CreateMutexW(None, true, &post(pid)) };
     let (code, lived) = outlive(pid);
-    // The next copy may be there already. It looks after all this itself.
-    if !running() {
-        pointer::restore();
-        if other().is_none() {
-            taskbar::restore();
-        }
-    }
     let second = Duration::from_secs(1);
-    std::thread::sleep(second * 2);
-    if other().is_none() {
-        taskbar::settle();
+    // The next copy may be there already, or come at any time. It looks after all this itself.
+    let put_back = || {
+        if running() {
+            return;
+        }
+        if other().is_none() {
+            restore();
+        } else {
+            pointer::restore();
+            indicator::restore();
+        }
+        std::thread::sleep(second * 2);
+        if !running() && other().is_none() {
+            taskbar::settle();
+        }
+    };
+    // It may have shown a window behind the others at that moment. Whoever quits ends that before.
+    if (code != 0 || lived.is_zero()) && !running() {
+        wins::peek(None);
     }
-    if let (Some(fell), Ok(exe)) = (again(code, lived, fell()), std::env::current_exe()) {
+    put_back();
+    if let (Some(fell), false, Ok(exe)) = (again(code, lived, fell()), running(), std::env::current_exe()) {
         // The next one looks after the taskbar. Where there is none, this one goes on.
         if Command::new(exe).args(trial.then_some("--try")).env(FELL, fell.to_string()).spawn().is_ok() {
             return;
@@ -156,13 +178,8 @@ pub fn watch(pid: u32, trial: bool) {
             continue;
         }
         tries += 1;
-        if tries < calm {
-            continue;
-        }
-        taskbar::restore();
-        if !taskbar::hidden() {
-            std::thread::sleep(second * 2);
-            taskbar::settle();
+        if tries >= calm {
+            put_back();
         }
     }
 }
@@ -211,12 +228,15 @@ mod tests {
     use super::*;
     #[test]
     fn it_comes_back_but_not_in_circles() {
-        // One bad moment, however soon after the start.
-        assert_eq!((again(PANIC, 3, 0), again(0xC000_0005, 3, 1), again(PANIC, 3, 2)), (Some(1), Some(2), None));
-        // It ran for a while in between, so that counts from the beginning again.
-        assert_eq!(again(PANIC, 61, 2), Some(0));
+        let after = |code, seconds, fell| again(code, Duration::from_secs(seconds), fell);
+        // One bad moment, however soon after the start, and what crashes again and again stays away.
+        for seconds in [3, 61, 3000] {
+            assert_eq!([after(PANIC, seconds, 0), after(0xC000_0005, seconds, 1), after(PANIC, seconds, 2)], [Some(1), Some(2), None]);
+        }
+        // It went well for long, so that counts from the beginning again.
+        assert_eq!(after(PANIC, 86_400, 2), Some(1));
         for code in [0, 1, 2, 0x4001_0004] {
-            assert!((0..5).all(|n| again(code, 3600, n).is_none()), "ended on purpose");
+            assert!((0..5).all(|n| after(code, 3600, n).is_none()), "ended on purpose");
         }
     }
 }

@@ -1,6 +1,8 @@
 //! Where another screen goes on beyond the edge a bar hides at, the pointer is over there before it can call the bar. So it is
 //! held at the edge for a moment. What stops there has arrived, and what keeps pushing gets across.
 
+use crate::config::Edge;
+
 type Spot = (i32, i32);
 /// Left, top, width and height of a screen, in pixels of the desktop.
 pub type Area = [i32; 4];
@@ -10,8 +12,7 @@ pub type Area = [i32; 4];
 pub struct Rim {
     /// The screen that is left there.
     pub screen: Area,
-    /// Its upper edge, not the lower one.
-    pub top: bool,
+    pub edge: Edge,
     /// From where to where along it.
     pub along: [i32; 2],
     /// For how long somebody has to push, in milliseconds, and how far after that, in pixels.
@@ -22,21 +23,39 @@ pub struct Rim {
 /// Who stops pushing for this long, in milliseconds, has arrived, and begins anew.
 const REST: u64 = 120;
 
+/// The same place as if that edge were one along the top or the bottom: how far along it, and then how far down. Twice is back.
+fn turn(edge: Edge, (x, y): Spot) -> Spot {
+    if edge.upright() {
+        (y, x)
+    } else {
+        (x, y)
+    }
+}
+fn lay(edge: Edge, [x, y, w, h]: Area) -> Area {
+    let ((x, y), (w, h)) = (turn(edge, (x, y)), turn(edge, (w, h)));
+    [x, y, w, h]
+}
+/// Does the screen begin at this edge?
+fn first(edge: Edge) -> bool {
+    matches!(edge, Edge::Top | Edge::Left)
+}
+
 impl Rim {
     /// The parts of an edge beyond which there is one of `all` screens, as far as they lie within `along`.
-    pub fn along(screen: Area, top: bool, along: [i32; 2], all: &[Area], hold: u64, push: i32) -> Vec<Rim> {
-        let beyond = if top { screen[1] - 1 } else { screen[1] + screen[3] };
-        let next = all.iter().filter(|[_, y, _, h]| (*y..y + h).contains(&beyond));
-        let shared = next.map(|[x, _, w, _]| [along[0].max(screen[0]).max(*x), along[1].min(screen[0] + screen[2]).min(x + w)]);
-        shared.filter(|[l, r]| l < r).map(|along| Rim { screen, top, along, hold, push }).collect()
+    pub fn along(screen: Area, edge: Edge, along: [i32; 2], all: &[Area], hold: u64, push: i32) -> Vec<Rim> {
+        let [left, top, long, deep] = lay(edge, screen);
+        let beyond = if first(edge) { top - 1 } else { top + deep };
+        let next = all.iter().map(|s| lay(edge, *s)).filter(|[_, y, _, h]| (*y..y + h).contains(&beyond));
+        let shared = next.map(|[x, _, w, _]| [along[0].max(left).max(x), along[1].min(left + long).min(x + w)]);
+        shared.filter(|[l, r]| l < r).map(|along| Rim { screen, edge, along, hold, push }).collect()
     }
     /// How far beyond the edge that is, if somebody gets there from this side of it.
     fn beyond(&self, from: Spot, to: Spot) -> Option<i32> {
-        let [x, y, w, h] = self.screen;
+        let ([x, y, w, h], from, to) = (lay(self.edge, self.screen), turn(self.edge, from), turn(self.edge, to));
         if !(x..x + w).contains(&from.0) || !(y..y + h).contains(&from.1) {
             return None;
         }
-        let (edge, far) = if self.top { (y, y - to.1) } else { (y + h - 1, to.1 - (y + h - 1)) };
+        let (edge, far) = if first(self.edge) { (y, y - to.1) } else { (y + h - 1, to.1 - (y + h - 1)) };
         // Where it crosses the edge counts, not where it ends: with one jerk the pointer goes far.
         let part = (edge - from.1) as f32 / (to.1 - from.1) as f32;
         let at = if far > 0 { from.0 + ((to.0 - from.0) as f32 * part) as i32 } else { return None };
@@ -44,9 +63,9 @@ impl Rim {
     }
     /// The place at the edge where it is held on its way there.
     fn stop(&self, to: Spot) -> Spot {
-        let [x, y, w, h] = self.screen;
-        // As in a corner, it still goes to the left and to the right.
-        (to.0.max(x).min(x + w - 1), if self.top { y } else { y + h - 1 })
+        let ([x, y, w, h], to) = (lay(self.edge, self.screen), turn(self.edge, to));
+        // As in a corner, it still goes along the edge.
+        turn(self.edge, (to.0.max(x).min(x + w - 1), if first(self.edge) { y } else { y + h - 1 }))
     }
 }
 
@@ -72,7 +91,8 @@ impl Held {
             return None;
         }
         // Who goes along the edge does not mean to get across, however crooked the way is.
-        let across = (to.1 - from.1).abs() * 2 >= (to.0 - from.0).abs();
+        let (along, over) = turn(rim.edge, (to.0 - from.0, to.1 - from.1));
+        let across = over.abs() * 2 >= along.abs();
         let p = match &mut self.push {
             Some(p) if p.rim == *rim && now.saturating_sub(p.last) <= REST => p,
             p => p.insert(Push { rim: *rim, since: now, last: now, far: 0 }),
@@ -98,7 +118,7 @@ mod tests {
     const ABOVE: Area = [0, 0, 3840, 2160];
     const BELOW: Area = [640, 2160, 2560, 720];
     fn rims() -> Vec<Rim> {
-        Rim::along(ABOVE, false, [900, 2900], &[ABOVE, BELOW], 250, 60)
+        Rim::along(ABOVE, Edge::Bottom, [900, 2900], &[ABOVE, BELOW], 250, 60)
     }
     /// Pushes from `from` by the same step again and again, and says after how many milliseconds it gets across.
     fn across(held: &mut Held, rims: &[Rim], mut from: Spot, step: Spot, from_then: u64, every: u64) -> Option<u64> {
@@ -116,15 +136,32 @@ mod tests {
     #[test]
     fn only_where_another_screen_goes_on() {
         assert_eq!(rims().iter().map(|r| r.along).collect::<Vec<_>>(), [[900, 2900]]);
-        let wide = Rim::along(ABOVE, false, [-100, 9000], &[ABOVE, BELOW], 250, 60);
+        let wide = Rim::along(ABOVE, Edge::Bottom, [-100, 9000], &[ABOVE, BELOW], 250, 60);
         assert_eq!(wide.iter().map(|r| r.along).collect::<Vec<_>>(), [[640, 3200]]);
         for all in [&[ABOVE][..], &[ABOVE, [3840, 0, 1920, 1080]], &[ABOVE, [0, -1080, 1920, 1080]], &[ABOVE, [3840, 2160, 1920, 1080]]] {
-            assert!(Rim::along(ABOVE, false, [900, 2900], all, 250, 60).is_empty(), "{all:?}");
+            assert!(Rim::along(ABOVE, Edge::Bottom, [900, 2900], all, 250, 60).is_empty(), "{all:?}");
         }
         // Two next to each other below it, and one above.
         let all = [ABOVE, [0, 2160, 1920, 1080], [1920, 2160, 1920, 1080], [-500, -1440, 2560, 1440]];
-        assert_eq!(Rim::along(ABOVE, false, [900, 2900], &all, 250, 60).iter().map(|r| r.along).collect::<Vec<_>>(), [[900, 1920], [1920, 2900]]);
-        assert_eq!(Rim::along(ABOVE, true, [0, 3840], &all, 250, 60).iter().map(|r| (r.top, r.along)).collect::<Vec<_>>(), [(true, [0, 2060])]);
+        assert_eq!(Rim::along(ABOVE, Edge::Bottom, [900, 2900], &all, 250, 60).iter().map(|r| r.along).collect::<Vec<_>>(), [[900, 1920], [1920, 2900]]);
+        assert_eq!(Rim::along(ABOVE, Edge::Top, [0, 3840], &all, 250, 60).iter().map(|r| (r.edge, r.along)).collect::<Vec<_>>(), [(Edge::Top, [0, 2060])]);
+    }
+    /// A bar that stands at the side holds the pointer like one that lies there.
+    #[test]
+    fn the_sides_do_the_same() {
+        let over = |[x, y, w, h]: Area| [y, x, h, w];
+        let (left, right) = (over(ABOVE), over(BELOW));
+        let there = Rim::along(left, Edge::Right, [900, 2900], &[left, right], 250, 60);
+        assert_eq!(there.iter().map(|r| (r.edge, r.along)).collect::<Vec<_>>(), [(Edge::Right, [900, 2900])]);
+        assert!(Rim::along(left, Edge::Left, [900, 2900], &[left, right], 250, 60).is_empty());
+        let mut held = Held::default();
+        assert_eq!(held.moved(&there, (1500, 1500), (2500, 1520), 0, || false), Some((2159, 1520)));
+        // Up and down along the edge nobody falls off, and who pushes gets across.
+        assert_eq!(held.moved(&there, (2159, 1520), (2162, 1530), 400, || false), Some((2159, 1530)));
+        let last = (0..100).find(|n| held.moved(&there, (2159, 1530), (2199, 1530), 1000 + n * 8, || false).is_none());
+        assert!(last.is_some_and(|n| (31..40).contains(&n)), "{last:?}");
+        let back = Rim::along(right, Edge::Left, [900, 2900], &[left, right], 250, 60);
+        assert_eq!(Held::default().moved(&back, (2160, 1500), (2100, 1500), 0, || false), Some((2160, 1500)));
     }
     #[test]
     fn a_jerk_ends_at_the_edge() {
@@ -145,7 +182,7 @@ mod tests {
             assert!((250..700).contains(&ms), "{step} every {every}: {ms}");
         }
         // The same up and down.
-        let up = Rim::along(BELOW, true, [900, 2900], &[ABOVE, BELOW], 250, 60);
+        let up = Rim::along(BELOW, Edge::Top, [900, 2900], &[ABOVE, BELOW], 250, 60);
         let (mut held, mut n) = (Held::default(), 0);
         while held.moved(&up, (1500, 2160), (1500, 2140), n * 8, || false) == Some((1500, 2160)) {
             n += 1;

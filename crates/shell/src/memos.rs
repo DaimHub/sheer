@@ -344,7 +344,7 @@ impl App {
         m.all.retain(|x| x.path != path);
         m.turn = m.turn.wrapping_add(1);
         let open = m.open.as_ref().is_some_and(|o| o.path == path);
-        jobs::recycle(&self.link, path.into(), Msg::Recycled);
+        jobs::recycle(&self.link, path.into(), Msg::MemoGone);
         if open {
             self.open_next(at);
         }
@@ -515,7 +515,7 @@ impl App {
                     }
                 }
                 VK_V | VK_INSERT if ctrl || shift && k == VK_INSERT => {
-                    if let Some(clipboard::Clip::Text(s)) = clipboard::paste(host) {
+                    if let Some(s) = clipboard::read_text(host) {
                         pad.insert(&s);
                     }
                 }

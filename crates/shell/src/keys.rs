@@ -3,7 +3,9 @@ use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::input::{answer, Answer};
 use crate::jobs::Msg;
+use crate::overlay::Slot;
 use crate::state::*;
+use crate::ui::Spot;
 use crate::views::{settings::does, topic};
 use smooth_core::config::{Island, WinKey};
 use smooth_core::edit::TextBox;
@@ -55,11 +57,20 @@ impl App {
         // What somebody has chosen comes before what was there from the beginning.
         all.sort_by_key(|d| c.own_chord(*d).is_none());
         let bound: Vec<_> = all.into_iter().flat_map(|d| c.chords(d).into_iter().map(move |k| (k, d))).filter(|b| b.0 != Chord::WIN).collect();
-        let alone = if trial { WinKey::Windows } else { c.win_alone() };
+        let alone = match c.win_alone() {
+            _ if trial => WinKey::Windows,
+            // Theirs is wanted, and ours is still to be had with a shortcut.
+            WinKey::Start if c.search.windows_start => WinKey::Windows,
+            k => k,
+        };
         let (alt_tab, volume) = (!trial && c.general.alt_tab, !trial && !game && c.general.media_keys);
+        // Caps Lock and its like, which the bar tells about.
+        let locks = !trial && !game && c.pill.changes;
         keys::ALT_TAB.store(alt_tab, Relaxed);
+        keys::SAME_APP.store(alt_tab && c.switcher.same_app, Relaxed);
         keys::VOLUME.store(volume, Relaxed);
-        let any = alt_tab || volume || !bound.is_empty() || alone != WinKey::Windows || self.st.keys.asks.is_some();
+        keys::LOCKS.store(locks, Relaxed);
+        let any = alt_tab || volume || locks || !bound.is_empty() || alone != WinKey::Windows || self.st.keys.asks.is_some();
         let numbers = bound.iter().any(|b| b.1 == Does::App && b.0.held == Chord::WIN.held);
         keys::WATCH_WIN.store(numbers && c.bar.numbers && !game, Relaxed);
         keys::bind(bound, alone, game);
@@ -81,10 +92,10 @@ impl App {
     }
     /// Held for so long, it asks for the numbers of the apps.
     pub fn hold_on(&mut self) {
-        if !self.st.numbers {
+        if !self.st.digits {
             // Not over a film, and not in the middle of something else.
             let free = self.st.switch.is_empty() && self.st.keys.asks.is_none() && !self.covered.contains(&self.st.main);
-            if !free || !self.st.cfg.bar.order.contains(&Island::Apps) || self.st.tasks_on(self.st.main).is_empty() {
+            if !free || self.st.cfg.bar.zone(Island::Apps).is_none() || self.st.apps_on(self.st.main).is_empty() {
                 return;
             }
             self.number(true);
@@ -97,7 +108,7 @@ impl App {
         self.after(Tick::Numbers, 400);
     }
     fn number(&mut self, on: bool) {
-        if std::mem::replace(&mut self.st.numbers, on) != on {
+        if std::mem::replace(&mut self.st.digits, on) != on {
             self.dirty |= topic::APPS;
             self.aside();
         }
@@ -111,7 +122,34 @@ impl App {
             Does::Quick => self.toggle(What::Quick(Quick::Main), false),
             Does::Sound => self.toggle(What::Quick(Quick::Sound), false),
             Does::Clips => self.toggle(What::Clips, false),
+            Does::System => {
+                let here = self.here();
+                if self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::System) && m.monitor == here) {
+                    return self.leave_menu();
+                }
+                // The keyboard goes back to the same window as before.
+                let before = self.before;
+                self.close(false);
+                self.before = before;
+                let from = self.screen(here).map(|s| {
+                    let bar = Slot::Bar(Island::Apps);
+                    let button = |b: &Spot| matches!(b.act, Act::Toggle(What::Start));
+                    let place = s.surface(bar).and_then(|f| f.page.order().into_iter().find(|p| f.page.spot(*p).is_some_and(button)));
+                    match s.surface(bar) {
+                        Some(_) => s.stem(bar, place),
+                        // No bar with the apps there: from where that would be.
+                        None => s.anchor(&self.st).into(),
+                    }
+                });
+                if let Some(from) = from {
+                    let (x, y) = from.at.center_point();
+                    self.open_menu(What::Menu(Menu::System), here, from.point(x, y));
+                }
+            }
             Does::Notifications => {
+                if self.screen(self.here()).is_some_and(|s| crate::views::crowded_out(&self.st, s.ctx)) {
+                    self.st.month = false;
+                }
                 if self.panel() == Some(&What::Home) && self.st.tab != Tab::Notes {
                     self.set_field(None);
                     self.st.tab = Tab::Notes;
@@ -122,14 +160,16 @@ impl App {
                 }
             }
             Does::Tray => {
-                self.open(What::Quick(Quick::Main), Some(self.here()), None);
-                // The icons only have places once Quick settings has been painted.
+                let here = self.here();
+                let arrow = self.screens.iter().any(|s| s.m.id == here && !crate::views::bar::other_tray(&self.st, s.ctx).is_empty());
+                self.open(if arrow { What::Widget(Island::Tray) } else { What::Quick(Quick::Main) }, Some(here), None);
+                // The icons only have places once the panel has been painted.
                 self.focus_tray = true;
             }
             Does::App | Does::NewWindow => {
                 // Counted along the bar of the main screen, whatever the others show.
                 let at = At { monitor: self.st.main, ..self.keyboard() };
-                let id = (n as usize).checked_sub(1).and_then(|n| self.st.tasks_on(at.monitor).get(n).map(|t| t.id.clone()));
+                let id = (n as usize).checked_sub(1).and_then(|n| self.st.apps_on(at.monitor).get(n).map(|t| t.id.clone()));
                 if let Some(id) = id {
                     self.act(if d == Does::NewWindow { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }

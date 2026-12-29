@@ -15,9 +15,10 @@ use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::notice::Stay;
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, secret, Picture, Sort, StashItem, StashKind};
+use smooth_core::secrets::looks_secret;
+use smooth_core::stash::{is_shot, Picture, Sort, Stash, StashItem, StashKind};
 use smooth_platform::image::Pixels;
-use smooth_platform::{apps, clipboard, keys, util, wins};
+use smooth_platform::{apps, clipboard, keys, seal, util, wins};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -64,7 +65,31 @@ const READ: usize = 12;
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
 
+/// What would stay forever: pictures whose list was lost, and files that were only half written.
+pub fn sweep(stash: &Stash) {
+    // Nothing at all on the list can also mean that it could not be read this time.
+    let names = (!stash.items.is_empty()).then(|| smooth_core::stash::names(&stash.items));
+    util::thread("sweep", move || {
+        smooth_core::store::tidy(&util::data_dir());
+        let Some(names) = names else { return };
+        for p in smooth_core::stash::strays(&file("stash"), &names, &file("stash.bad"), std::time::SystemTime::now()) {
+            for f in std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()) {
+                if f.extension().is_some_and(|e| e == "png" || e == "tmp") {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            // A folder with anything else in it stays.
+            let _ = if p.is_dir() { std::fs::remove_dir(&p) } else { std::fs::remove_file(&p) };
+        }
+    });
+}
+
 impl App {
+    /// Is this text to be on the list?
+    fn remembers(&self, t: &str) -> bool {
+        let f = &self.st.cfg.feeds;
+        f.clipboard && !(f.skip_secrets && looks_secret(t))
+    }
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
         // A code that was just offered is already there.
@@ -73,7 +98,7 @@ impl App {
                 return;
             }
         }
-        if !self.st.cfg.feeds.clipboard || matches!(&c.kind, StashKind::Text(t) if secret(t)) {
+        if !self.remembers(if let StashKind::Text(t) = &c.kind { t } else { "" }) {
             return;
         }
         let shot = c.picture.is_some_and(|p| p.shot);
@@ -98,10 +123,24 @@ impl App {
             self.offer(id, p);
         }
     }
+    /// Pictures were dropped on the bar. If none of them could be read, the text that came along is better than nothing.
+    pub fn brought(&mut self, all: Vec<Copied>, text: Option<String>) {
+        if all.is_empty() {
+            if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+                self.keep(StashKind::Text(t));
+            }
+        }
+        for c in all {
+            self.keep_as(c.kind, c.picture);
+        }
+    }
     pub fn keep(&mut self, k: StashKind) {
         self.keep_as(k, None);
     }
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
+        if matches!(&k, StashKind::Text(t) if self.st.cfg.feeds.skip_secrets && looks_secret(t)) {
+            return;
+        }
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
     }
@@ -155,6 +194,13 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
+    /// Let go of what is more or older than the settings allow. Not at once when the setting changes:
+    /// whoever slips on the way to another choice has a moment to put it right.
+    pub fn expire_clips(&mut self) {
+        if let Some(gone) = self.st.stash.tidy(util::now(), self.st.cfg.feeds.forget_days) {
+            self.forget_pictures(gone);
+        }
+    }
     /// Large pictures come in one by one while somebody goes through the list.
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
@@ -189,8 +235,15 @@ impl App {
         self.st.sort = s;
         self.first_clip();
     }
+    pub fn peek(&mut self) {
+        self.st.peek = !self.st.peek && !self.st.clips.is_empty();
+        // The list comes back where it was left.
+        self.reveal = true;
+        self.dirty |= topic::VIEW;
+    }
     /// Another list: begin at its top.
     pub fn first_clip(&mut self) {
+        self.st.peek = false;
         self.st.clips.clear();
         self.list_clips();
         self.st.selected = self.st.newest();
@@ -219,7 +272,7 @@ impl App {
         let row = if grid { clips::COLS } else { 1 };
         let last = n.saturating_sub(1);
         let on = self.st.clips.get(at).copied();
-        let to = match k {
+        let to = match self.ahead(k) {
             VK_UP if at >= row => at - row,
             // The last row may be a short one.
             VK_DOWN if at / row < last / row => (at + row).min(last),
@@ -242,11 +295,14 @@ impl App {
                     VK_RETURN if ctrl => Act::StashCopy(id),
                     VK_RETURN => Act::Paste(id),
                     VK_P if ctrl => Act::StashPin(id),
+                    VK_SPACE if !ctrl && self.st.draft(Field::Clips).is_empty() => Act::Peek,
                     // These belong to the text of the search as long as they can do something there.
                     VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
                     VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
                     _ => return false,
                 };
+                // Not also a character for the search.
+                self.key_used = k == VK_SPACE;
                 self.act(act, self.keyboard());
                 return true;
             }
@@ -268,8 +324,10 @@ impl App {
         let clip = match k {
             StashKind::Code { code, .. } => return clipboard::write_secret(self.link_host(), code),
             StashKind::Text(t) => Some(clipboard::Clip::Text(t.clone())),
-            StashKind::Files(f) => Some(f.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files),
-            StashKind::Image(p) => std::fs::read(p).ok().map(clipboard::Clip::Png),
+            StashKind::Files(f) => {
+                Some(f.iter().inspect(|f| seal::lend(f)).filter(|f| std::path::Path::new(f).exists()).cloned().collect::<Vec<_>>()).filter(|f| !f.is_empty()).map(clipboard::Clip::Files)
+            }
+            StashKind::Image(p) => seal::read(p).ok().map(clipboard::Clip::Png),
         };
         match clip {
             Some(c) => clipboard::write(self.link_host(), &c),
@@ -332,6 +390,9 @@ impl App {
         }
         if wins::foreground() != p.to {
             p.there = None;
+        } else if keys::pasting_by_hand() {
+            // The user was quicker. It is on the clipboard already, so pressing it again would paste it twice.
+            return;
         } else if !keys::busy() {
             // The window needs a moment to give the keyboard to the field that had it.
             if p.there.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(30) {
@@ -415,6 +476,7 @@ impl App {
         self.close(false);
         self.drop_shot();
         util::thread("edit", move || {
+            seal::lend(&path);
             apps::draw_on(&path);
         });
     }
@@ -454,7 +516,7 @@ impl App {
                 None => {
                     let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h, ..Default::default() }, &What::Clips);
                     let c = ui.c;
-                    ui.p.fill(a, 12.0, if c.dark { smooth_core::color::SHEET } else { smooth_core::color::PAPER });
+                    ui.plate(a, 13.0, if c.dark { smooth_core::color::SHEET } else { smooth_core::color::PAPER });
                     let mut r = a.inset(7.0, 7.0);
                     clips::tile(&ui, &item, r.cut_left(30.0), 9.0);
                     r.cut_left(9.0);

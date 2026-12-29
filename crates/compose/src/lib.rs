@@ -7,6 +7,7 @@ pub mod glass;
 pub mod painter;
 pub mod parts;
 pub mod play;
+pub mod reading;
 pub mod scene;
 pub mod tally;
 pub mod thumbs;

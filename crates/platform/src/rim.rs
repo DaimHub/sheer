@@ -136,6 +136,7 @@ fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::config::Edge;
     use std::time::Duration;
 
     /// One step of a mouse, as Windows gets it from a real one.
@@ -162,7 +163,7 @@ mod tests {
             return println!("no pointer here: {:?}", at());
         }
         // An edge in the middle of the screen does as well as one between two.
-        let rim = Rim { screen: [0, 0, 640, 400], top: false, along: [100, 500], hold: 250, push: 60 };
+        let rim = Rim { screen: [0, 0, 640, 400], edge: Edge::Bottom, along: [100, 500], hold: 250, push: 60 };
         hold(vec![rim]);
         go(300, 380);
         for _ in 0..8 {

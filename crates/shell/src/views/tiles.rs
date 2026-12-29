@@ -10,6 +10,7 @@ use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 20.0;
+const HEAD: f32 = 46.0;
 const GAP: f32 = 12.0;
 /// The ways to share a screen: a picture with a name below.
 const PLANS: f32 = 78.0;
@@ -41,26 +42,33 @@ fn list_height(f: &Floor) -> f32 {
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let f = &st.tiles.floor;
-    (W, (PAD + HEAD + GAP + map_height(f) + GAP + PLANS + GAP + BIG + GAP + list_height(f) + GAP + FOOT + PAD).min(ctx.h - 24.0))
+    (W, (PAD + HEAD + GAP + map_height(f) + GAP + PLANS + GAP + BIG + GAP + list_height(f) + GAP + FOOT + PAD - 4.0).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
-    let st = ui.st;
+    let (st, c) = (ui.st, ui.c);
     let f = &st.tiles.floor;
     let n = f.tiles.len();
     let mut a = ui.p.area().inset(PAD, PAD);
-    let mut buttons = vec![(g::CLOSE, tr("Close"), Some(Act::Close))];
+    a.h += 4.0;
+    let mut head = a.cut_top(HEAD);
+    ui.icon_button(rect(head.right() - 26.0, head.y - 4.0, 30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+    head.cut_right(34.0);
     let of = f.all.len();
     if of > 1 {
-        let to = |n: usize| Some(Act::Tile(OnTile::Screen(n % of)));
-        buttons.splice(0..0, [(g::LEFT, tr("The screen before"), to(f.nth + of - 1)), (g::RIGHT, tr("The next screen"), to(f.nth + 1))]);
+        let ways = [(g::RIGHT, tr("The next screen"), f.nth + 1), (g::LEFT, tr("The screen before"), f.nth + of - 1)];
+        for (glyph, label, to) in ways {
+            let b = head.cut_right(30.0);
+            ui.icon_button(rect(b.x, b.y - 4.0, 30.0, 30.0), glyph, label, Act::Tile(OnTile::Screen(to % of)));
+        }
     }
     let all = windows(f.apps.iter().map(|a| a.1).sum());
     let sub = match of {
         0 | 1 => tr("{} on this screen").replace("{}", &all),
         _ => format!("{} · {all}", tr("Screen {}").replace("{}", &(f.nth + 1).to_string())),
     };
-    ui.head(a.cut_top(HEAD), tr("Arrange windows"), &sub, &buttons);
+    ui.text(tr("Arrange windows"), rect(head.x, head.y, head.w, 26.0), 19.0, 600, c.text);
+    ui.text(&sub, rect(head.x, head.y + 26.0, head.w, 18.0), 12.5, 400, c.dim);
     a.cut_top(GAP);
     map(ui, a.cut_top(map_height(f)));
     a.cut_top(GAP);
@@ -100,7 +108,7 @@ fn big(ui: &mut Ui, mut r: Rect) {
         return ui.p.fill(slider, slider.h / 2.0, c.well);
     }
     ui.text(tr("Big window"), r.inset(4.0, 0.0), 13.0, 400, c.text);
-    ui.right(&smooth_core::i18n::percent((f.big * 100.0).round()), percent, 13.0, 400, c.text);
+    ui.right(&smooth_core::i18n::percent((f.big * 100.0).round()), percent, 12.5, 400, c.text);
     ui.slider(slider, (f.big - BIG_MIN) / (BIG_MAX - BIG_MIN), None, tr("Big window"), Slide::Big);
 }
 
@@ -119,7 +127,7 @@ fn map(ui: &mut Ui, r: Rect) {
     ui.card(r);
     let to = scale(f.screen, r.inset(14.0, 12.0));
     let (all, shared) = (to(f.screen), to(f.area));
-    ui.p.fill(all, 8.0, c.well);
+    ui.p.fill(all, 7.0, c.well);
     // What is left free is where the bar is.
     for (y, h) in [(all.y, shared.y - all.y), (shared.bottom(), all.bottom() - shared.bottom())] {
         if h > 4.0 {
@@ -135,8 +143,8 @@ fn map(ui: &mut Ui, r: Rect) {
         }
         seen.push(*place);
         let q = to(*place).inset(1.0, 1.0);
-        ui.p.fill(q, 6.0, paper);
-        ui.p.stroke(q, 6.0, 1.0, c.line);
+        ui.p.fill(q, 5.0, paper);
+        ui.p.stroke(q, 5.0, 1.0, c.line);
         let app = st.owner.get(h).cloned().unwrap_or_default();
         let title = st.wins.iter().find(|w| w.hwnd == *h).map_or(String::new(), |w| w.title.clone());
         let named = q.w > 96.0 && q.h > 58.0;
@@ -144,18 +152,18 @@ fn map(ui: &mut Ui, r: Rect) {
         let mut m = q.center(size, size);
         if named {
             m.y -= 9.0;
-            ui.center(&title, rect(q.x + 8.0, m.bottom() + 5.0, q.w - 16.0, 16.0), 12.0, 400, c.dim);
+            ui.center(&title, rect(q.x + 8.0, m.bottom() + 5.0, q.w - 16.0, 16.0), 11.5, 400, c.dim);
         }
         ui.picture(&IconRef::App(app.clone()), m);
         let below = f.tiles.iter().filter(|t| t.1 == *place).count() - 1;
         if below > 0 {
             let b = rect(q.right() - 24.0, q.y + 4.0, 20.0, 15.0);
             ui.p.fill(b, 7.5, c.track);
-            ui.center(&format!("+{below}"), b, 11.0, 600, c.text);
+            ui.center(&format!("+{below}"), b, 10.5, 600, c.text);
         }
         let name = if title.is_empty() { st.app_name(&app) } else { title };
         let (act, tip) = if i > 0 && f.plan.has_big() { (Act::Tile(OnTile::First(*h)), tr("Make it the big one: {}").replace("{}", &name)) } else { (Act::None, name.clone()) };
-        ui.spot(q, &name, 6.0, act).tip = Some(tip);
+        ui.spot(q, &name, 5.0, act).tip = Some(tip);
     }
 }
 
@@ -180,9 +188,9 @@ fn plans(ui: &mut Ui, r: Rect) {
         let least = [area[2] / 8, area[3] / 8];
         for (i, q) in places(p, area, area[2].max(area[3]) / 40, f.big, least, &vec![[0; 2]; n]).into_iter().enumerate() {
             let first = i == 0 && p.has_big();
-            ui.p.fill(to(q), 2.0, if first { c.fill.alpha(if on { 1.0 } else { 0.55 }) } else { c.text.alpha(if on { 0.34 } else { 0.2 }) });
+            ui.p.fill(to(q), 2.0, if first { c.accent.alpha(if on { 1.0 } else { 0.55 }) } else { c.text.alpha(if on { 0.34 } else { 0.2 }) });
         }
-        ui.center(name(p), label.inset(-6.0, 0.0), 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        ui.center(name(p), label.inset(-6.0, 0.0), 11.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         ui.spot(cell, name(p), ROW_CORNER, Act::Tile(OnTile::Plan(p))).role = Role::Radio(on);
     }
 }
@@ -213,7 +221,7 @@ pub fn body(ui: &mut Ui) {
         q.cut_right(10.0);
         let ink = if on { (c.text, c.dim) } else { (c.dim, c.faint) };
         ui.text(&name, rect(q.x, q.y + 4.0, q.w, 19.0), 13.0, 600, ink.0);
-        ui.text(&sub, rect(q.x, q.y + 22.0, q.w, 16.0), 12.0, 400, ink.1);
+        ui.text(&sub, rect(q.x, q.y + 22.0, q.w, 16.0), 11.5, 400, ink.1);
     }
 }
 

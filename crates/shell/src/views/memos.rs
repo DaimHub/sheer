@@ -27,8 +27,8 @@ pub fn draw(ui: &mut Ui) {
     let mut foot = a.cut_bottom(20.0);
     a.cut_bottom(12.0);
     let n = plural(m.list.len() as u64, "note", "notes");
-    let w = ui.p.measure(&n, 12.0, 400) + 4.0;
-    ui.right(&n, foot.cut_right(w), 12.0, 400, c.faint);
+    let w = ui.p.measure(&n, 11.5, 400) + 4.0;
+    ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
     let with_ctrl = format!("Ctrl + {}", tr("Enter"));
     ui.keys(foot, &[(true, "Ctrl + N", tr("New note")), (true, &with_ctrl, tr("Box to tick")), (!m.list.is_empty(), "Ctrl + F", tr("Search")), (true, "Esc", tr("Close"))]);
 
@@ -38,9 +38,9 @@ pub fn draw(ui: &mut Ui) {
     let new = top.cut_right(TOP);
     top.cut_right(10.0);
     // The shape of the field it stands next to.
-    ui.p.fill(new, new.h / 2.0, c.fill);
-    ui.p.icon(g::ADD, new, 16.0, c.on_fill);
-    ui.spot(new, tr("New note"), new.h / 2.0, Act::Memo(OnMemo::New)).tip = Some(tr("New note").into());
+    ui.p.fill(new, SOFT, c.accent);
+    ui.p.icon(g::ADD, new, 16.0, c.on_accent);
+    ui.spot(new, tr("New note"), SOFT, Act::Memo(OnMemo::New)).tip = Some(tr("New note").into());
     ui.field(top, Field::Memos, tr("Search your notes"), Some(g::SEARCH), 14.0);
     list.cut_top(8.0);
     let book = list.cut_top(34.0);
@@ -62,24 +62,25 @@ pub fn draw(ui: &mut Ui) {
 
     ui.card(a);
     let mut a = a.inset(8.0, 6.0);
-    let mut head = a.cut_top(40.0);
+    let mut head = a.cut_top(34.0);
     head.cut_left(14.0);
-    head.cut_right(4.0);
-    let mut buttons = vec![(g::TODO, tr("Boxes to tick"), Some(Act::Memo(OnMemo::Boxes)))];
     if let Some(o) = &m.open {
-        buttons.push((g::BOOK, tr("Move to a notebook"), Some(Act::Open(What::Menu(Menu::MemoTo(o.path.clone()))))));
-        buttons.push((g::DELETE, tr("Into the recycle bin"), Some(Act::Memo(OnMemo::Delete(o.path.clone())))));
+        let b = head.cut_right(32.0).center(30.0, 30.0);
+        ui.icon_button(b, g::DELETE, tr("Into the recycle bin"), Act::Memo(OnMemo::Delete(o.path.clone()))).tip = Some(tr("Into the recycle bin").into());
+        let b = head.cut_right(32.0).center(30.0, 30.0);
+        ui.icon_button(b, g::BOOK, tr("Move to a notebook"), Act::Open(What::Menu(Menu::MemoTo(o.path.clone())))).tip = Some(tr("Move to a notebook").into());
     }
-    let head = ui.rounds(head, &buttons);
+    let b = head.cut_right(32.0).center(30.0, 30.0);
+    ui.icon_button(b, g::TODO, tr("Boxes to tick"), Act::Memo(OnMemo::Boxes)).tip = Some(tr("Boxes to tick").into());
     let (book, time) = match &m.open {
         Some(o) => (o.book.as_str(), when(st, o)),
         None => (m.book.as_deref().unwrap_or_default(), tr("New note").into()),
     };
     let about = [book, &time].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     if m.stuck {
-        ui.text(tr("Not saved: its folder cannot be written to"), head, 12.0, 600, c.bad);
+        ui.text(tr("Not saved: its folder cannot be written to"), head, 11.5, 600, c.bad);
     } else {
-        ui.text(&about, head, 12.0, 400, c.faint);
+        ui.text(&about, head, 11.5, 400, c.faint);
     }
     let h = sheet(ui.p.shared(), &m.pad.shown().0, a.w).h;
     ui.out.body = Some((a, h.max(a.h)));
@@ -87,15 +88,15 @@ pub fn draw(ui: &mut Ui) {
 /// The notebook on show, which opens the choice among all of them.
 fn shelf(ui: &mut Ui, r: Rect) {
     let (m, c) = (&ui.st.memos, ui.c);
-    ui.p.fill(r, r.h / 2.0, c.well);
+    ui.p.fill(r, ROW_CORNER, c.well);
     let name = m.book.as_deref().unwrap_or(tr("All notes"));
     let mut q = r.inset(14.0, 0.0);
     ui.p.icon(g::BOOK, q.cut_left(16.0), 14.0, c.dim);
     q.cut_left(9.0);
     ui.p.icon(g::DOWN, q.cut_right(12.0), 11.0, c.faint);
     q.cut_right(8.0);
-    ui.text(name, q, 13.0, 600, c.text);
-    ui.spot(r, name, r.h / 2.0, Act::Open(What::Menu(Menu::Books))).detail = tr("Notebooks").into();
+    ui.text(name, q, 12.5, 600, c.text);
+    ui.spot(r, name, ROW_CORNER, Act::Open(What::Menu(Menu::Books))).detail = tr("Notebooks").into();
 }
 fn when(st: &State, m: &Memo) -> String {
     ago(st, m.secs())
@@ -111,7 +112,7 @@ pub fn side(ui: &mut Ui) {
             let on = st.memos.is_open(m);
             let q = r.inset(2.0, 1.5);
             if on {
-                ui.out.plate = Some((q, ROW_CORNER));
+                ui.out.ring = Some((q, ROW_CORNER));
             }
             row(ui, m, q, ROW_CORNER, Act::Memo(OnMemo::Open(m.path.clone())), st.memos.book.is_none()).role = Role::Radio(on);
         }
@@ -141,11 +142,11 @@ pub fn row<'u>(ui: &'u mut Ui, m: &Memo, r: Rect, radius: f32, act: Act, book: b
             q.cut_right(8.0);
         }
         if book {
-            let w = (ui.p.measure(&m.book, 12.0, 600) + 2.0).min(q.w * 0.5);
-            ui.text(&m.book, q.cut_left(w), 12.0, 600, c.dim);
+            let w = (ui.p.measure(&m.book, 11.5, 600) + 2.0).min(q.w * 0.5);
+            ui.text(&m.book, q.cut_left(w), 11.5, 600, c.dim);
             q.cut_left(7.0);
         }
-        ui.text(&about, q, 12.0, 400, c.dim);
+        ui.text(&about, q, 11.5, 400, c.dim);
     }
     let s = ui.spot(r, &[title, about].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "), radius, act);
     s.alt = Act::Open(What::Menu(Menu::Memo(m.path.clone())));

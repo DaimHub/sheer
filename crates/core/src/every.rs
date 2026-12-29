@@ -51,8 +51,8 @@ impl Every {
         match self.unit {
             Unit::Day => self.from.add(((d.days() - self.from.days()) / n + 1) * n),
             Unit::Week => {
-                let first = self.from.week_start(true).days();
-                let fits = |x: &Date| (x.week_start(true).days() - first) / 7 % n == 0 && self.week() >> x.weekday() & 1 == 1;
+                let first = self.from.week_start(0).days();
+                let fits = |x: &Date| (x.week_start(0).days() - first) / 7 % n == 0 && self.week() >> x.weekday() & 1 == 1;
                 (1..=7 * (n + 1)).map(|i| d.add(i)).find(fits).unwrap_or(d.add(7 * n))
             }
             Unit::Month => by_month(n),

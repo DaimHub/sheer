@@ -187,7 +187,7 @@ impl App {
             self.say(tr("No longer linked"), &name);
         }
         if v.is_empty() {
-            self.set(|c| c.bar.order.retain(|i| *i != Island::Phone));
+            self.set(|c| c.bar.put(Island::Phone, None));
         }
     }
     fn phone_here(&mut self, d: Device) {
@@ -278,7 +278,7 @@ impl App {
         let p = &self.st.phone;
         let seen = self.panel() == Some(&What::Phone) && p.tab == PhoneTab::Notes && p.now().is_some_and(|p| p.id == id);
         if self.st.cfg.phone.tell && news && !seen {
-            let note = notify::Note { id: 0, app: n.app, aumid: String::new(), title: n.title, body: n.body, at: util::now(), face: None, link: None };
+            let note = notify::Note { id: 0, app: n.app, aumid: String::new(), title: n.title, body: n.body, at: util::now(), ..Default::default() };
             self.toast(note, To::Phone(id.into(), Some(n.id)));
         }
     }
@@ -332,6 +332,7 @@ impl App {
                     crate::uia::announce(self, &format!("{} {}", tr("Incoming call"), view::caller(&call)));
                 }
                 self.st.phone.rings = Some(Rings { phone: id.into(), call, hushed: before.is_some_and(|r| r.hushed), until: Instant::now() + RINGING });
+                self.st.told_on = self.teller();
                 self.dirty |= topic::LIVE;
             }
             Stage::Rings => {}
@@ -340,7 +341,7 @@ impl App {
                 self.call_over(id);
                 if self.st.cfg.phone.tell {
                     let app = self.st.phone.named(id).to_string();
-                    let note = notify::Note { id: 0, app, aumid: String::new(), title: view::caller(&call), body: tr("Missed call").into(), at: util::now(), face: None, link: None };
+                    let note = notify::Note { id: 0, app, aumid: String::new(), title: view::caller(&call), body: tr("Missed call").into(), at: util::now(), ..Default::default() };
                     self.toast(note, To::Phone(id.into(), None));
                 }
             }
@@ -488,7 +489,7 @@ impl App {
         self.say(title, body);
     }
     /// Hand over something that was copied.
-    fn hand_over(&mut self, k: &StashKind) {
+    fn send_copied(&mut self, k: &StashKind) {
         let Some(id) = self.st.phone.ready().map(|p| p.id.clone()) else { return self.phone_away() };
         let words = match k {
             StashKind::Files(f) => return self.send_files(f.clone()),
@@ -714,14 +715,14 @@ impl App {
                 }
                 // The clipboard here has the picture as a file already.
                 Some(_) => match self.st.stash.items.iter().map(|i| &i.kind).find(|k| matches!(k, StashKind::Image(_))).cloned() {
-                    Some(k) => self.hand_over(&k),
+                    Some(k) => self.send_copied(&k),
                     None => self.tell(tr("Nothing has been copied"), ""),
                 },
                 None => self.tell(tr("Nothing has been copied"), ""),
             },
             OnPhone::Kept(id) => {
                 if let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) {
-                    self.hand_over(&k);
+                    self.send_copied(&k);
                 }
             }
             OnPhone::Files => {
@@ -828,8 +829,7 @@ impl App {
         let Some((n, slot)) = self.front() else { return };
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let by = (s.page.view() - 40.0) * if on { 1.0 } else { -1.0 };
-            // A place that is not on the list means what is open.
-            s.page.scroll(cx, &What::Phone, by, (-1.0, -1.0))
+            s.page.leaf(cx, &What::Phone, by)
         });
     }
 }

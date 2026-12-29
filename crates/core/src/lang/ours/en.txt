@@ -9,15 +9,15 @@
 @add_unit_year = year, years
 @add_often = daily | weekly | monthly | yearly, annually
 @add_and = and, &
-@add_of = of, of the
+@add_when_of = of, of the
 @add_in = in, within
 @add_numbers = 1 a, 1 an, 1 one, 2 two, 3 three, 4 four, 5 five, 6 six, 7 seven, 8 eight, 9 nine, 10 ten, 12 twelve, 15 fifteen, 20 twenty, 30 thirty
 @add_spans = 30 half hour, 30 half an hour, 15 a quarter of an hour, 90 an hour and a half
 @add_first = first
-@add_ordinals = st, nd, rd, th
+@add_when_ordinals = st, nd, rd, th
 @add_parts = morning, mornings, in the morning | noon | afternoon, afternoons, in the afternoon | evening, evenings, night, nights, in the evening, at night
 @add_this = this
-@add_tonight = tonight
+@add_when_tonight = tonight
 @add_next_week = next week
 @add_next_month = next month
 @add_weekend = this weekend
@@ -25,7 +25,7 @@
 @add_from = from, between
 @add_until = to, and, till, until
 @add_through = through
-@add_lead = by, before, around, from, starting, for, next, this
+@add_lead = by, before, around, from, starting, for
 @add_article = the
 @add_remind = remind me to, remind me, reminder, todo
 @add_jot = note, note down, write down

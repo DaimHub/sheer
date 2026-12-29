@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
 /// What is put behind the name of a file that is not all there yet.
-const PARTS: [&str; 5] = [".crdownload", ".part", ".partial", ".opdownload", ".fdmdownload"];
+const PARTS: [&str; 8] = [".crdownload", ".part", ".partial", ".opdownload", ".fdmdownload", ".download", ".!ut", ".!qb"];
 
 /// The same for a file that a phone hands over to us. We know how far it is, so nobody has to watch it grow.
 pub const OURS: &str = ".incoming";
@@ -14,7 +14,10 @@ pub fn base(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 fn stem(name: &str) -> Option<&str> {
-    PARTS.iter().find_map(|p| name.strip_suffix(p))
+    let cut = |p: &str| name.split_at_checked(name.len().checked_sub(p.len())?).filter(|(_, end)| end.eq_ignore_ascii_case(p)).map(|s| s.0);
+    // As long as nobody has decided what it will be called, Chromium gives it a number of its own.
+    let numbered = |s: &&str| s.len() == 36 && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() });
+    PARTS.iter().find_map(|p| cut(p)).or_else(|| cut(".tmp").filter(numbered))
 }
 /// Whether a file of this name is still on its way.
 pub fn partial(path: &str) -> bool {
@@ -25,6 +28,9 @@ pub fn partial(path: &str) -> bool {
 pub fn guess(path: &str) -> String {
     let name = base(path);
     let Some(s) = stem(name) else { return name.into() };
+    if name.to_ascii_lowercase().ends_with(".tmp") {
+        return String::new();
+    }
     if !s.contains('.') && s.rsplit_once(' ').is_some_and(|(_, n)| n.len() > 2 && n.bytes().all(|b| b.is_ascii_digit())) {
         return String::new();
     }
@@ -250,6 +256,15 @@ fn pickled(b: &[u8]) -> String {
     }
 }
 
+/// Whether opening the file starts something, which nobody should do by a click on what has just come up in the pill.
+pub fn starts_something(name: &str) -> bool {
+    // Also what is carried out by another program, and disks, which show up as a drive.
+    const PROGRAMS: &str = "exe com scr pif cpl msc msi msp msix msixbundle appx appxbundle appinstaller application appref-ms \
+        bat cmd ps1 psm1 vbs vbe js jse wsf wsh ws wsc sct hta chm jar jnlp py pyw ahk xll reg inf diagcab \
+        lnk url rdp website library-ms search-ms settingcontent-ms iso img vhd vhdx";
+    name.rsplit_once('.').is_some_and(|(_, end)| PROGRAMS.split_whitespace().any(|p| p == end.trim_end().to_lowercase()))
+}
+
 /// The site a file came from, by the note Windows keeps with it: the page it was on, or else where it was fetched.
 pub fn site(note: &str) -> String {
     let after = |k: &str| note.lines().find_map(|l| l.trim().strip_prefix(k)).and_then(|u| u.split_once("://"));
@@ -403,6 +418,7 @@ mod tests {
     #[test]
     fn names_for_now() {
         assert!(partial(r"C:\Users\ada\Downloads\film.mp4.crdownload") && partial("a.part") && !partial("part") && !partial(".part") && !partial("film.mp4"));
+        assert!(!partial("~WRL0001.tmp") && !partial("5e0f7c1a-92b4-4d3e-8a61-0c9d2b7f4e1ž.tmp"));
         for (now, then) in [
             (r"C:\x\film.mp4.crdownload", "film.mp4"),
             ("archive.fWuLArlr.zip.part", "archive.zip"),
@@ -413,9 +429,18 @@ mod tests {
             ("Non confirmé 515283.crdownload", ""),
             ("Chapter 12.crdownload", "Chapter 12"),
             ("photo 2026.jpg.crdownload", "photo 2026.jpg"),
+            ("Film.mkv.!qB", "Film.mkv"),
+            ("setup.exe.CRDOWNLOAD", "setup.exe"),
+            ("5e0f7c1a-92b4-4d3e-8a61-0c9d2b7f4e15.tmp", ""),
         ] {
             assert_eq!(guess(now), then, "{now}");
         }
+    }
+
+    #[test]
+    fn programs_are_not_opened_by_a_click() {
+        assert!(["setup.exe", "photo.jpg.SCR", "tool.PS1", "game.url", "disk.iso"].iter().all(|n| starts_something(n)));
+        assert!(["report.pdf", "exe", "notes.exe.txt", "archive.zip"].iter().all(|n| !starts_something(n)));
     }
 
     #[test]

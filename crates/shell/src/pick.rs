@@ -13,34 +13,49 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Blocks, so call it on its own thread.
-pub fn file() -> Option<String> {
-    ask(|d| unsafe {
-        let name = HSTRING::from(tr("Picture"));
-        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp") }])
+/// These wait for an answer, so each of them needs its own thread.
+pub fn picture() -> Option<String> {
+    ask(&FileOpenDialog, |d| only(d, tr("Picture"), w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp")))
+}
+pub fn program() -> Option<String> {
+    ask(&FileOpenDialog, |d| only(d, tr("Programs"), w!("*.exe")))
+}
+/// A file with settings, to write into or to read from.
+pub fn settings(save: bool) -> Option<String> {
+    ask(if save { &FileSaveDialog } else { &FileOpenDialog }, |d| unsafe {
+        only(d, tr("Settings"), w!("*.toml"))?;
+        if save {
+            d.SetFileName(w!("Sheer.toml"))?;
+            d.SetDefaultExtension(w!("toml"))?;
+        }
+        Ok(())
     })
 }
-/// The same for a folder.
 pub fn folder() -> Option<String> {
-    ask(|d| unsafe { d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM) })
+    ask(&FileOpenDialog, |d| unsafe { d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM) })
 }
-/// The same for any number of files.
+/// Any number of files.
 pub fn files() -> Vec<String> {
-    let of = |d: IFileOpenDialog| unsafe {
-        let all = d.GetResults()?;
+    let of = |d: IFileDialog| unsafe {
+        let all = d.cast::<IFileOpenDialog>()?.GetResults()?;
         (0..all.GetCount()?).map(|i| all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH).map(smooth_platform::util::take)).collect::<Result<_>>()
     };
-    show(|d| unsafe { d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM) }).and_then(|d| of(d).ok()).unwrap_or_default()
+    show(&FileOpenDialog, |d| unsafe { d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM) }).and_then(|d| of(d).ok()).unwrap_or_default()
 }
-fn ask(prepare: impl FnOnce(&IFileOpenDialog) -> Result<()>) -> Option<String> {
-    let d = show(prepare)?;
+/// Offer nothing but this kind of file.
+fn only(d: &IFileDialog, name: &str, pattern: PCWSTR) -> Result<()> {
+    let name = HSTRING::from(name);
+    unsafe { d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: pattern }]) }
+}
+fn ask(kind: &GUID, prepare: impl FnOnce(&IFileDialog) -> Result<()>) -> Option<String> {
+    let d = show(kind, prepare)?;
     unsafe { d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take) }
 }
-fn show(prepare: impl FnOnce(&IFileOpenDialog) -> Result<()>) -> Option<IFileOpenDialog> {
+fn show(kind: &GUID, prepare: impl FnOnce(&IFileDialog) -> Result<()>) -> Option<IFileDialog> {
     unsafe {
         CoUninitialize();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let d: IFileDialog = CoCreateInstance(kind, None, CLSCTX_ALL).ok()?;
         prepare(&d).ok()?;
         in_front(|| d.Show(None)).ok()?;
         Some(d)

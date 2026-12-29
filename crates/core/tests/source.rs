@@ -102,10 +102,10 @@ fn sizes(s: &str) -> impl Iterator<Item = (usize, f32)> + '_ {
         Some((i, s[from..i].parse().ok()?))
     })
 }
-/// All that is written has one of a few sizes, so that the panels look like one thing.
+/// All that is written has one of the sizes that Smooth writes in, so that what came later looks like the rest.
 #[test]
 fn texts_have_one_scale_of_sizes() {
-    const SCALE: [f32; 13] = [11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0, 42.0, 46.0];
+    const SCALE: [f32; 23] = [9.0, 10.5, 10.8, 11.0, 11.5, 12.0, 12.5, 13.0, 13.5, 14.0, 14.5, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0, 38.0];
     let (mut n, mut bad) = (0, vec![]);
     for (name, s) in views() {
         for (i, size) in sizes(&s) {

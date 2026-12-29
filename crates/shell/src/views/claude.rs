@@ -5,7 +5,6 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::agents::Phase;
 use smooth_core::claude::Job;
-use smooth_core::color::{hue, ink};
 use smooth_core::config::Agents;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{rect, Rect};
@@ -46,36 +45,27 @@ pub fn draw(ui: &mut Ui, a: &mut Rect) {
     for l in lines(st) {
         let r = a.cut_top(ROW);
         let r = rect(r.x, r.y, r.w, ROW - 8.0);
-        // What waits for an answer is as bright as it gets, and what is only to be looked at has a tint.
-        let (soft, calm) = ((c.accent.alpha(0.16), c.text, c.dim), (c.card, c.text, c.dim));
-        let (title, says, at, act, (plate, text, dim)) = match l {
+        let (title, says, at, act, col) = match l {
             Line::Job(t) => {
-                let look = match (new.iter().any(|n| n.id == t.id), t.phase.waits()) {
-                    (true, true) => (hue::AMBER, ink(hue::AMBER), ink(hue::AMBER).alpha(0.74)),
-                    (true, false) => soft,
-                    _ => calm,
-                };
-                (t.name(), doing(t.phase), t.since, OnClaude::Go(t.id.clone()), look)
+                let lit = new.iter().any(|n| n.id == t.id);
+                let col = if lit { [c.accent, c.warn][t.phase.waits() as usize] } else { c.dim };
+                (t.name(), doing(t.phase), t.since, OnClaude::Go(t.id.clone()), col)
             }
-            Line::Said(n) => (n.title.as_str(), n.body.as_str(), n.at, OnClaude::App, soft),
+            Line::Said(n) => (n.title.as_str(), n.body.as_str(), n.at, OnClaude::App, c.accent),
         };
-        ui.plate(r, CORNER, plate);
+        ui.plate(r, CORNER, if col == c.dim { c.card } else { col.alpha(0.14) });
         ui.spot(r, &format!("{title}: {says}"), CORNER, Act::Claude(act));
         let mut q = r.inset(13.0, 0.0);
         let icon = q.cut_left(28.0).center(28.0, 28.0);
         match l {
             Line::Said(n) => ui.sender(n, icon),
-            Line::Job(_) => {
-                (ui.c.track, ui.c.dim) = if plate == c.card { (c.track, c.dim) } else { (text.alpha(0.13), dim) };
-                super::widgets::maker(ui, "Claude", icon);
-                ui.c = c;
-            }
+            Line::Job(_) => super::widgets::maker(ui, "Claude", icon),
         }
         q.cut_left(11.0);
         let (when, w) = since(ui, at);
-        ui.right(&when, q.cut_right(w), 12.0, 400, if plate == c.card { c.faint } else { dim });
+        ui.right(&when, q.cut_right(w), 11.5, 400, c.faint);
         q.cut_right(8.0);
-        ui.text(title, rect(q.x, r.y + 8.0, q.w, 19.0), 14.0, 600, text);
-        ui.text(&says.replace('\n', " · "), rect(q.x, r.y + 27.0, q.w, 17.0), 12.0, 400, dim);
+        ui.text(title, rect(q.x, r.y + 8.0, q.w, 19.0), 13.5, 600, c.text);
+        ui.text(&says.replace('\n', " · "), rect(q.x, r.y + 27.0, q.w, 17.0), 12.0, 400, if col == c.warn { col } else { c.dim });
     }
 }

@@ -71,6 +71,17 @@ impl Color {
         let [r, g, b] = self.bytes();
         format!("#{r:02x}{g:02x}{b:02x}")
     }
+    /// As style sheets write it: `rgb(47, 124, 246)`.
+    pub fn css_rgb(self) -> String {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("rgb({}, {}, {})", q(self.r), q(self.g), q(self.b))
+    }
+    /// As style sheets write it: `hsl(217, 92%, 57%)`.
+    pub fn css_hsl(self) -> String {
+        let (h, s, l) = self.hsl();
+        // A hue of 359.6 is a red again.
+        format!("hsl({}, {}%, {}%)", h.round() as u32 % 360, (s * 100.0).round() as u32, (l * 100.0).round() as u32)
+    }
     pub fn parse(s: &str) -> Option<Color> {
         let h = s.trim().trim_start_matches('#');
         (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().map(rgb)
@@ -114,7 +125,7 @@ pub fn vivid(c: Color) -> Color {
 /// Same colour, only lighter where it would be lost on dark glass. A grey one stays grey.
 pub fn readable(mut out: Color) -> Color {
     // Blues and violets look darker than their lightness says.
-    for _ in 0..8 {
+    for _ in 0..16 {
         if out.contrast(rgb(0x131318)) >= 5.0 {
             break;
         }
@@ -140,15 +151,6 @@ pub mod hue {
     pub const STEEL: Color = rgb(0xc3cad6);
     /// The one of the wallpaper as long as nobody has looked at that.
     pub const START: Color = rgb(0x7aa2f7);
-    /// Where colour is only there to say something: orange for time, green for what is to be done and calls, clay for Claude,
-    /// and blue for all else.
-    pub fn signal(own: Color) -> Color {
-        if [AMBER, LEAF, CLAY].contains(&own) {
-            own
-        } else {
-            SKY
-        }
-    }
     /// Those to choose from in the settings.
     pub const ALL: [&str; 8] = ["#5eb8ff", "#a08fff", "#ff8ab8", "#ff8069", "#ffb04a", "#ffd84f", "#84dd6e", "#4bdcb4"];
 }
@@ -157,15 +159,18 @@ pub const COAL: Color = rgb(0x19191c);
 /// What is dragged out of the program lies on this, as nothing shines through there: dark and light.
 pub const SHEET: Color = rgb(0x26262b);
 pub const PAPER: Color = rgb(0xf6f6f8);
+/// The red that programs use for their numbers, dark enough for white letters.
+pub const BADGE: Color = rgb(0xd92d3a);
 
-/// The light in the glass, as if it came from above on the right: the line along which its colours follow each other, in
-/// parts of the width and the height, and where on it each of them is.
-pub struct Glow {
-    pub from: (f32, f32),
-    pub to: (f32, f32),
-    pub stops: [f32; 4],
+/// The colours of a contrast theme of Windows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contrast {
+    pub window: Color,
+    pub text: Color,
+    pub highlight: Color,
+    pub highlight_text: Color,
+    pub link: Color,
 }
-pub const GLOW: Glow = Glow { from: (0.72, 0.0), to: (0.28, 1.0), stops: [0.0, 0.24, 0.66, 1.0] };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -186,21 +191,17 @@ pub struct Palette {
     /// Under the pointer.
     pub glow: Color,
     pub line: Color,
-    /// What stands out: words and signs.
+    /// What stands out, in words, signs and surfaces alike, and what is written on it.
     pub accent: Color,
-    /// The same for rings, bars and curves, which need less contrast than words.
-    pub mark: Color,
-    /// The same as a surface, and what is written on it.
-    pub fill: Color,
-    pub on_fill: Color,
-    /// The same for the small round and square surfaces that say what something is about, or that it is on.
-    pub sign: Color,
-    pub on_sign: Color,
-    /// What the glass is coloured with, from its upper edge to its foot. The second one is where the light is.
-    pub tint: [Color; 4],
+    pub on_accent: Color,
+    /// Glass tint, top and bottom.
+    pub tint: (Color, Color),
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
-    pub rim: Color,
+    /// The border of the glass, top and bottom.
+    pub rim: (Color, Color),
+    /// Set in a contrast theme: shapes get this outline, because a faint fill does not show them there.
+    pub edge: Option<Color>,
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
@@ -224,8 +225,8 @@ impl Haze {
 }
 
 impl Palette {
-    /// `glass` is the colour of the glass where the light falls on it; `strength` says how much of it there is, from
-    /// 0 (nothing at all) to 1 (nothing shines through).
+    /// `glass` is what the glass is coloured with; `strength` says how much of it there is, from 0 (nothing at all) to 1 (nothing
+    /// shines through).
     pub fn new(dark: bool, accent: Color, glass: Color, strength: f32) -> Self {
         let strength = strength.clamp(0.0, 1.0);
         let body = |more: f32| (strength + more * strength).min(1.0);
@@ -233,8 +234,8 @@ impl Palette {
         let through = 1.0 - strength;
         let new = if dark {
             let glass = shade(glass);
-            // It gets darker towards its foot, where only a trace of the colour is left.
-            let foot = rgb(0x060607);
+            let base = glass.mix(Color::BLACK, 0.2);
+            let deep = glass.mix(Color::BLACK, 0.45);
             Self {
                 dark,
                 text: PAPER,
@@ -249,14 +250,11 @@ impl Palette {
                 glow: Color::WHITE.alpha(0.07),
                 line: Color::WHITE.alpha(0.09),
                 accent,
-                mark: accent,
-                fill: accent,
-                on_fill: ink(accent),
-                sign: accent,
-                on_sign: ink(accent),
-                tint: [glass.mix(foot, 0.34).alpha(body(0.0)), glass.alpha(body(0.0)), glass.mix(foot, 0.8).alpha(body(0.06)), glass.mix(foot, 0.97).alpha(body(0.12))],
-                solid: glass.mix(foot, 0.62),
-                rim: Color::WHITE.alpha(0.17),
+                on_accent: ink(accent),
+                tint: (base.alpha(body(0.0)), deep.alpha(body(0.08))),
+                solid: base,
+                rim: (Color::WHITE.alpha(0.17), Color::WHITE.alpha(0.051)),
+                edge: None,
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
@@ -267,7 +265,7 @@ impl Palette {
             let body = |more: f32| 1.0 - (1.0 - body(more)) * (1.0 - least);
             let (h, s, _) = glass.hsl();
             let base = Color::from_hsl(h, 0.30 * s.min(0.6) / 0.6, 0.97);
-            let foot = Color::from_hsl(h, 0.35 * s.min(0.6) / 0.6, 0.91);
+            let deep = base.mix(Color::from_hsl(h, 0.35 * s.min(0.6) / 0.6, 0.9), 0.6);
             Self {
                 dark,
                 text: rgb(0x16161a),
@@ -281,30 +279,26 @@ impl Palette {
                 raised: Color::WHITE.alpha(0.88),
                 glow: Color::BLACK.alpha(0.045),
                 line: Color::BLACK.alpha(0.08),
-                accent: deepen(accent, Self::DEEP),
-                mark: deepen(accent, Self::MARK),
-                fill: deepen(accent, 1.7),
-                on_fill: ink(deepen(accent, 1.7)),
-                sign: deepen(accent, 1.7),
-                on_sign: ink(deepen(accent, 1.7)),
-                tint: [base.mix(foot, 0.12).alpha(body(0.0)), base.alpha(body(0.0)), base.mix(foot, 0.45).alpha(body(0.04)), base.mix(foot, 0.85).alpha(body(0.08))],
-                solid: base.mix(foot, 0.35),
-                rim: Color::WHITE.alpha(0.7),
+                accent,
+                on_accent: Color::WHITE,
+                tint: (base.alpha(body(0.0)), deep.alpha(body(0.06))),
+                solid: base.mix(deep, 0.5),
+                rim: (Color::WHITE.alpha(0.7), Color::WHITE.alpha(0.21)),
+                edge: None,
                 good: deepen(rgb(0x16a34a), Self::DEEP),
                 warn: deepen(rgb(0xb45309), Self::DEEP),
                 bad: deepen(rgb(0xdc2626), Self::DEEP),
             }
         };
-        Self { accent: new.written(new.accent), good: new.written(new.good), warn: new.written(new.warn), bad: new.written(new.bad), ..new }
+        Self { good: new.written(new.good), warn: new.written(new.warn), bad: new.written(new.bad), ..new }.with(accent)
     }
     /// How much words in a colour stand out from white, on light glass.
     const DEEP: f32 = 6.0;
-    const MARK: f32 = 4.0;
     /// A colour for words. On dark glass with a white page behind it takes a lighter one than on black.
     fn written(&self, mut c: Color) -> Color {
         if self.dark {
             let page = Color::BLACK.mix(Color::WHITE, self.haze().to);
-            let bare = page.mix(self.tint[1].alpha(1.0), self.tint[1].a);
+            let bare = page.mix(self.tint.0.alpha(1.0), self.tint.0.a);
             let card = bare.mix(self.card.alpha(1.0), self.card.a);
             while c.contrast(card) < 4.6 && c.luminance() < 0.95 {
                 c = c.mix(Color::WHITE, 0.04);
@@ -312,10 +306,39 @@ impl Palette {
         }
         c
     }
+    /// Only the colours of the theme, and nothing that lets the desktop shine through.
+    pub fn contrast(c: Contrast) -> Self {
+        // People can put together themes of their own, also ones where the highlight is lost on the background.
+        let (accent, on_accent) = if c.highlight.contrast(c.window) >= 3.0 { (c.highlight, c.highlight_text) } else { (c.text, c.window) };
+        let warn = if c.link.contrast(c.window) >= 4.5 { c.link } else { c.text };
+        Self {
+            dark: c.window.luminance() < c.text.luminance(),
+            text: c.text,
+            on_text: c.window,
+            halo: c.window.alpha(0.0),
+            dim: c.text,
+            faint: c.text,
+            card: c.window,
+            track: c.window.mix(c.text, 0.25),
+            well: c.window,
+            raised: c.window,
+            glow: accent.alpha(0.3),
+            line: c.text,
+            accent,
+            on_accent,
+            tint: (c.window, c.window),
+            solid: c.window,
+            rim: (c.text, c.text),
+            edge: Some(c.text),
+            good: c.text,
+            warn,
+            bad: warn,
+        }
+    }
     /// For glass that shows what lies behind as it is. The less colour there is in it, the closer the quieter text comes to the rest,
     /// and with too little its text needs a shadow.
     pub fn clear(self) -> Self {
-        let body = self.tint[0].a;
+        let body = self.tint.0.a;
         let louder = |c: Color| c.alpha(c.a + (0.92 - c.a) * (1.0 - body).sqrt());
         let lost = (1.0 - body / Self::ENOUGH).max(0.0);
         Self { halo: self.halo.alpha(0.66 * lost.sqrt()), dim: louder(self.dim), faint: louder(self.faint), ..self }
@@ -326,7 +349,7 @@ impl Palette {
     /// black one behind light glass must not swallow it. So the less colour there is in the glass, the more it holds back there,
     /// while what is neither bright nor dark stays the same.
     pub fn haze(&self) -> Haze {
-        let (body, tint) = (self.tint[0].a, self.tint[1]);
+        let (body, tint) = (self.tint.0.a, self.tint.0);
         // What may be left of the brightest or the darkest page, before the glass adds its own colour.
         let limit = |most: f32, own: f32| if body < 1.0 { (most - own * body) / (1.0 - body) } else { most };
         if self.dark {
@@ -338,20 +361,20 @@ impl Palette {
             Haze { from: limit(Haze::PALE, tint.r.min(tint.g).min(tint.b)).between(0.0, 1.0), to: 1.0, bend: 1.0 }
         }
     }
-    /// The same, with another colour for what stands out.
+    /// The same, with another colour for what stands out. A contrast theme has none but its own.
     pub fn with(self, accent: Color) -> Self {
-        let [accent, mark, fill] = if self.dark { [self.written(accent), accent, accent] } else { [Self::DEEP, Self::MARK, 1.7].map(|k| deepen(accent, k)) };
-        Self { accent, mark, fill, on_fill: ink(fill), sign: fill, on_sign: ink(fill), ..self }
+        if self.edge.is_some() {
+            return self;
+        }
+        let accent = if self.dark { self.written(accent) } else { deepen(accent, Self::DEEP) };
+        Self { accent, on_accent: ink(accent), ..self }
     }
     /// The same without any colour: what stands out is as bright as the text.
     pub fn plain(self) -> Self {
-        let (text, on_text) = (self.text, self.on_text);
-        Self { accent: text, mark: text, fill: text, on_fill: on_text, sign: text, on_sign: on_text, ..self }
-    }
-    /// The same with a colour for small things only: signs, rings and dots.
-    pub fn lit(self, own: Color) -> Self {
-        let plain = self.plain();
-        Self { fill: plain.fill, on_fill: plain.on_fill, ..self.with(own) }
+        if self.edge.is_some() {
+            return self;
+        }
+        Self { accent: self.text, on_accent: self.on_text, ..self }
     }
 }
 /// Dark enough for white text to lie on it anywhere.
@@ -387,10 +410,16 @@ mod tests {
     fn glass_can_be_nothing_at_all() {
         for dark in [true, false] {
             let of = |s: f32| Palette::new(dark, hue::SKY, COAL, s);
-            assert!(of(0.0).tint.iter().all(|c| c.a == 0.0), "dark {dark}");
-            assert!((0..100).all(|i| of(i as f32 / 100.0).tint[1].a < of((i + 1) as f32 / 100.0).tint[1].a), "more of it is more, dark {dark}");
+            assert_eq!((of(0.0).tint.0.a, of(0.0).tint.1.a), (0.0, 0.0), "dark {dark}");
+            assert!((0..100).all(|i| of(i as f32 / 100.0).tint.0.a < of((i + 1) as f32 / 100.0).tint.0.a), "more of it is more, dark {dark}");
             let h = of(0.0).haze();
             assert!([h.from, h.to, h.bend, h.of(0.5)].iter().all(|v| v.is_finite()));
+        }
+    }
+    #[test]
+    fn written_for_style_sheets() {
+        for (c, in_rgb, in_hsl) in [(0x2f7cf6, "rgb(47, 124, 246)", "hsl(217, 92%, 57%)"), (0xffffff, "rgb(255, 255, 255)", "hsl(0, 0%, 100%)"), (0xff0001, "rgb(255, 0, 1)", "hsl(0, 100%, 50%)")] {
+            assert_eq!((rgb(c).css_rgb().as_str(), rgb(c).css_hsl().as_str()), (in_rgb, in_hsl));
         }
     }
     #[test]
@@ -405,6 +434,7 @@ mod tests {
         let c = readable(rgb(0x7b797d));
         assert!(c.contrast(rgb(0x131318)) >= 5.0);
         assert!(c.hsl().1 < 0.1, "grey stays grey");
+        assert!(readable(Color::BLACK).contrast(rgb(0x131318)) >= 5.0);
         assert_eq!(readable(Color::WHITE), Color::WHITE);
     }
     #[test]
@@ -418,6 +448,50 @@ mod tests {
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
     }
+    /// WCAG AA for small text, on panels without glass and on what lies on them. On glass the wallpaper has a say too.
+    #[test]
+    fn small_grey_text_is_readable() {
+        for h in (0..360).step_by(15) {
+            for dark in [true, false] {
+                let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), COAL, 0.7);
+                let on = |c: Color, below: Color| below.mix(c.alpha(1.0), c.a);
+                for below in [p.solid, on(p.card, p.solid), on(p.well, p.solid)] {
+                    let (dim, faint) = (on(p.dim, below).contrast(below), on(p.faint, below).contrast(below));
+                    assert!(faint >= 4.5, "hue {h} dark {dark}: {faint}");
+                    assert!(dim >= faint * 1.4, "the two greys can be told apart: {dim} {faint}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_contrast_theme_stays_readable() {
+        let theme = |[window, text, highlight, highlight_text, link]: [u32; 5]| Contrast {
+            window: rgb(window),
+            text: rgb(text),
+            highlight: rgb(highlight),
+            highlight_text: rgb(highlight_text),
+            link: rgb(link),
+        };
+        // The four that come with Windows 11.
+        for t in [
+            [0x2d3236, 0xffffff, 0xa1bfde, 0x212d3b, 0x70ebde],
+            [0x000000, 0xffffff, 0xd6b4fd, 0x2b2b2b, 0x8080ff],
+            [0x202020, 0xffffff, 0x8ee3f0, 0x263b50, 0x75e9fc],
+            [0xfffaef, 0x3d3d3d, 0x903909, 0xfff5e3, 0x1c5e75],
+        ] {
+            let p = Palette::contrast(theme(t));
+            assert_eq!((p.text, p.solid, p.accent), (rgb(t[1]), rgb(t[0]), rgb(t[2])), "colours of the theme, not ours");
+            for ink in [p.text, p.dim, p.faint, p.good, p.warn, p.bad] {
+                assert!(ink.contrast(p.solid) >= 4.5, "{t:x?}: {}", ink.contrast(p.solid));
+            }
+            assert!(p.text.contrast(p.track) >= 4.5 && p.on_accent.contrast(p.accent) >= 4.5 && p.on_text.contrast(p.text) >= 4.5, "{t:x?}");
+            assert!([p.tint.0, p.tint.1, p.rim.0, p.rim.1, p.card, p.track].iter().all(|c| c.a == 1.0), "nothing shines through");
+            assert!([p.with(hue::SKY), p.plain()].iter().all(|x| *x == p), "and no panel has a colour of its own");
+        }
+        // One made by hand, with a highlight and links nobody could see.
+        let p = Palette::contrast(theme([0x000000, 0xffffff, 0x101010, 0x202020, 0x000033]));
+        assert_eq!((p.accent, p.on_accent, p.warn), (Color::WHITE, Color::BLACK, Color::WHITE));
+    }
     #[test]
     fn text_is_readable_on_every_accent() {
         for h in (0..360).step_by(15) {
@@ -425,7 +499,7 @@ mod tests {
             for dark in [true, false] {
                 let p = Palette::new(dark, vivid(of(0.9, 0.4)), of(0.6, 0.18), 0.7);
                 assert!(p.text.contrast(p.solid) > 7.0);
-                assert!(p.on_fill.contrast(p.fill) > 4.4, "hue {h} dark {dark}: {}", p.on_fill.contrast(p.fill));
+                assert!(p.on_accent.contrast(p.accent) > 4.4, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
             }
         }
     }
@@ -437,22 +511,24 @@ mod tests {
             for dark in [true, false] {
                 let p = Palette::new(dark, Color::WHITE, COAL, 1.0).with(c);
                 assert!(p.accent.contrast(p.solid) > 4.0, "{} dark {dark}: {}", c.hex(), p.accent.contrast(p.solid));
-                assert!(p.on_fill.contrast(p.fill) > 4.4, "{} dark {dark}: {}", c.hex(), p.on_fill.contrast(p.fill));
-                let lit = p.lit(c);
-                assert_eq!((lit.accent, lit.sign, lit.on_sign), (p.accent, p.fill, p.on_fill), "the same in small things");
-                assert_eq!((lit.fill, lit.on_fill, lit.plain().accent), (p.text, p.on_text, p.text), "and none in large ones");
+                assert!(p.on_accent.contrast(p.accent) > 4.4, "{} dark {dark}: {}", c.hex(), p.on_accent.contrast(p.accent));
+                let plain = p.plain();
+                assert_eq!((plain.accent, plain.on_accent), (p.text, p.on_text), "or none at all");
+                assert!(plain.on_accent.contrast(plain.accent) > 7.0);
             }
         }
     }
     #[test]
     fn glass_can_be_clear_or_solid() {
         for dark in [true, false] {
-            let body = |strength| Palette::new(dark, hue::SKY, COAL, strength).tint.map(|c| c.a);
-            assert_eq!(body(1.0), [1.0; 4]);
-            assert!(body(0.0).iter().all(|a| *a <= 0.39));
-            assert!(body(0.5).is_sorted(), "more of it towards the foot");
+            let body = |strength| {
+                let t = Palette::new(dark, hue::SKY, COAL, strength).tint;
+                (t.0.a, t.1.a)
+            };
+            assert_eq!(body(1.0), (1.0, 1.0));
+            assert_eq!(body(0.0), (0.0, 0.0));
+            assert!(body(0.5).0 < body(0.5).1, "more of it towards the foot");
         }
-        assert_eq!(Palette::new(true, hue::SKY, COAL, 0.0).tint.map(|c| c.a), [0.0; 4]);
     }
     /// `b` with `a` in front of it.
     fn over(b: Color, a: Color) -> Color {
@@ -464,10 +540,11 @@ mod tests {
             let p = Palette::new(dark, hue::SKY, COAL, strength).clear();
             assert!(strength < Palette::ENOUGH || p.halo.a == 0.0, "a shadow only where it is needed");
             for page in [Color::BLACK, rgb(0x808080), Color::WHITE] {
-                let on = over(over(page, p.tint[1]), p.halo);
-                for (name, ink) in [("text", p.text), ("dim", p.dim), ("faint", p.faint)] {
-                    let c = over(on, ink).contrast(on);
-                    assert!(c >= 4.5, "{name} dark {dark} {strength} on {}: {c}", page.hex());
+                for on in [p.tint.0, p.tint.1].map(|t| over(over(page, t), p.halo)) {
+                    for (name, ink) in [("text", p.text), ("dim", p.dim), ("faint", p.faint)] {
+                        let c = over(on, ink).contrast(on);
+                        assert!(c >= 4.5, "{name} dark {dark} {strength} on {}: {c}", page.hex());
+                    }
                 }
             }
         }
@@ -480,12 +557,13 @@ mod tests {
             [true, false].into_iter().flat_map(|d| [0.0, 0.05, 0.1, 0.3, 0.5, 0.78, 1.0].map(|s| (d, s))).flat_map(|(d, s)| [COAL, hue::SUN, hue::IRIS, Color::WHITE].map(|g| (d, s, g)))
         {
             let new = Palette::new(dark, hue::SKY, glass, strength);
-            let all = [new, new.plain()].into_iter().chain(hue::ALL.iter().filter_map(|h| Color::parse(h)).chain([hue::CLAY]).flat_map(|h| [new.with(h), new.lit(h)]));
+            let all = [new, new.plain()].into_iter().chain(hue::ALL.iter().filter_map(|h| Color::parse(h)).chain([hue::CLAY]).map(|h| new.with(h)));
             for (p, page) in all.flat_map(|p| [0x000000, 0x404040, 0x808080, 0xffffff, 0xff2020, 0x2040ff, 0x20e040].map(|c| (p, rgb(c)))) {
                 let h = p.haze();
                 let page = Color { r: h.of(page.r), g: h.of(page.g), b: h.of(page.b), a: 1.0 };
-                for bare in p.tint.map(|t| over(page, t)) {
+                for bare in [p.tint.0, p.tint.1].map(|t| over(page, t)) {
                     let card = over(bare, p.card);
+                    let chosen = over(bare, p.accent.alpha(0.22));
                     let of = |ink: Color, on: Color| over(on, ink).contrast(on);
                     let all = [
                         ("text", of(p.text, card).min(of(p.text, over(card, p.raised)))),
@@ -495,9 +573,9 @@ mod tests {
                         ("good", of(p.good, card)),
                         ("warn", of(p.warn, card)),
                         ("bad", of(p.bad, card)),
-                        ("mark", of(p.mark, card) * 1.5),
-                        ("on fill", of(p.on_fill, p.fill)),
-                        ("on sign", of(p.on_sign, p.sign)),
+                        ("on accent", of(p.on_accent, p.accent)),
+                        ("chosen", of(p.text, chosen)),
+                        ("dim on chosen", of(p.dim, chosen)),
                     ];
                     for (name, c) in all {
                         let w = worst.entry((dark, name)).or_insert((c, strength, glass.hex(), page.hex()));
@@ -514,8 +592,7 @@ mod tests {
     #[test]
     fn dark_glass_stays_dark_in_every_colour() {
         assert!(COAL.hsl().1 < 0.08, "nobody would call it blue");
-        let light = |glass| Palette::new(true, hue::SKY, glass, 1.0).tint[1];
-        assert_eq!(light(COAL), COAL, "dark enough as it is");
+        let light = |glass| Palette::new(true, hue::SKY, glass, 1.0).tint.0;
         for c in [hue::SUN, hue::MINT, Color::WHITE] {
             assert!(light(c).contrast(Color::WHITE) >= 14.0);
             assert!((light(c).hsl().0 - c.hsl().0).abs() < 1.0, "still the same hue");

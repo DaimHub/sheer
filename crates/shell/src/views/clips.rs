@@ -5,8 +5,8 @@ use crate::icons::BIG;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, TextStyle};
-use smooth_core::color::hue;
-use smooth_core::i18n::{plural, tr};
+use smooth_core::i18n::{pair, plural, tr};
+use smooth_core::qr::Code;
 use smooth_core::stash::{Sort, StashItem, StashKind};
 use smooth_core::{rect, Rect};
 
@@ -33,7 +33,7 @@ pub fn draw(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();
-    let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 13.0, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
+    let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
     ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
     top.cut_right(10.0);
     // What is kept for good stays, so there has to be something else to clear.
@@ -41,23 +41,36 @@ pub fn draw(ui: &mut Ui) {
         let b = top.cut_left(TOP);
         top.cut_left(10.0);
         // The shape of the field it stands next to.
-        ui.p.fill(b, b.h / 2.0, c.well);
+        ui.plate(b, SOFT, c.well);
         ui.p.icon(g::DELETE, b, 16.0, c.dim);
         let clear = tr("Clear everything");
         // Without words on it, it says them when pointed at.
-        ui.spot(b, clear, b.h / 2.0, Act::StashClear).tip = Some(clear.to_string());
+        ui.spot(b, clear, SOFT, Act::StashClear).tip = Some(clear.to_string());
     }
-    ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 14.0);
+    ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
     let mut foot = a.cut_bottom(20.0);
     a.cut_bottom(12.0);
     let n = plural(st.clips.len() as u64, "item", "items");
-    let w = ui.p.measure(&n, 12.0, 400) + 4.0;
-    ui.right(&n, foot.cut_right(w), 12.0, 400, c.faint);
+    let w = ui.p.measure(&n, 11.5, 400) + 4.0;
+    ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
     let some = !st.clips.is_empty();
+    // With something typed, the space belongs to the search.
+    let space = some && !st.peek && st.draft(Field::Clips).is_empty();
     let with_ctrl = format!("Ctrl + {}", tr("Enter"));
-    ui.keys(foot, &[(some, tr("Enter"), tr("Paste")), (some, &with_ctrl, tr("Only copy")), (some, "Ctrl + P", tr("Keep")), (some, tr("Del"), tr("Delete")), (true, "Esc", tr("Close"))]);
+    let back = if st.peek { tr("Back") } else { tr("Close") };
+    ui.keys(
+        foot,
+        &[
+            (some, tr("Enter"), tr("Paste")),
+            (some, &with_ctrl, tr("Only copy")),
+            (space, tr("Space"), tr("Enlarge")),
+            (some, "Ctrl + P", tr("Keep")),
+            (some, tr("Del"), tr("Delete")),
+            (true, "Esc", back),
+        ],
+    );
 
     if st.clips.is_empty() {
         if !st.draft(Field::Clips).trim().is_empty() {
@@ -65,10 +78,14 @@ pub fn draw(ui: &mut Ui) {
         }
         if !st.cfg.feeds.clipboard {
             ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::STASH, tr("What you copy is not remembered"), tr("You decide that in the settings, under Privacy"));
-            ui.button(rect(a.cx() - 80.0, a.cy() + 26.0, 160.0, 32.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Home)));
+            ui.button(rect(a.cx() - 80.0, a.cy() + 26.0, 160.0, 32.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Kept)));
             return;
         }
         return ui.empty(a, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you"));
+    }
+    let chosen = st.clips.get(st.selected).and_then(|id| st.stash.get(*id));
+    if let Some(i) = chosen.filter(|_| st.peek) {
+        return closer(ui, i, a);
     }
     if grid(st) {
         ui.out.body = Some((a, st.clips.len().div_ceil(COLS) as f32 * CELL));
@@ -78,7 +95,7 @@ pub fn draw(ui: &mut Ui) {
     a.cut_right(14.0);
     let pins = pins(st);
     ui.out.body = Some((a, st.clips.len() as f32 * ROW + if pins > 0 { HEAD * if pins < st.clips.len() { 2.0 } else { 1.0 } } else { 0.0 }));
-    if let Some(i) = st.clips.get(st.selected).and_then(|id| st.stash.get(*id)) {
+    if let Some(i) = chosen {
         closer(ui, i, side);
     }
 }
@@ -145,8 +162,7 @@ fn actions(ui: &mut Ui, i: &StashItem, q: Rect) {
 fn choice(ui: &mut Ui, i: &StashItem, q: Rect, radius: f32, n: usize) {
     let on = n == ui.st.selected;
     if on {
-        // Pictures would cover a plate.
-        *(if grid(ui.st) { &mut ui.out.ring } else { &mut ui.out.plate }) = Some((q, radius));
+        ui.out.ring = Some((q, radius));
     }
     let label = format!("{}, {}", title(i), ago(ui.st, i.at));
     let s = ui.spot(q, &label, radius, Act::Paste(i.id));
@@ -170,10 +186,11 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     } else if i.pinned {
         ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
     }
-    ui.text(&title(i), rect(r.x, r.y + 8.0, r.w, 20.0), 13.0, if matches!(i.kind, StashKind::Text(_)) { 400 } else { 600 }, c.text);
+    let weight = if matches!(i.kind, StashKind::Text(_)) { 400 } else { 600 };
+    ui.p.verbatim(|| ui.text(&title(i), rect(r.x, r.y + 8.0, r.w, 20.0), 13.0, weight, c.text));
     let found = i.found(st.draft(Field::Clips));
     let sub = [ago(st, i.at), found.unwrap_or_else(|| about(i))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-    ui.text(&sub, rect(r.x, r.y + 28.0, r.w, 17.0), 12.0, 400, c.dim);
+    ui.text(&sub, rect(r.x, r.y + 28.0, r.w, 17.0), 11.5, 400, c.dim);
 }
 fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let (st, c) = (ui.st, ui.c);
@@ -187,14 +204,14 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     tile(ui, i, a, 11.0);
     if i.pinned {
         let b = rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0);
-        ui.p.fill(b, 10.0, c.sign);
-        ui.p.icon(g::PIN, b, 10.0, c.on_sign);
+        ui.p.fill(b, 10.0, c.accent);
+        ui.p.icon(g::PIN, b, 10.0, c.on_accent);
     }
     let when = ago(st, i.at);
     let w = ui.p.measure(&when, 11.0, 400) + 3.0;
     let mut line = line.inset(4.0, 0.0);
     ui.right(&when, line.cut_right(w), 11.0, 400, c.faint);
-    ui.text(&title(i), line, 12.0, 400, c.dim);
+    ui.p.verbatim(|| ui.text(&title(i), line, 11.5, 400, c.dim));
 }
 
 fn base(path: &str) -> &str {
@@ -223,7 +240,7 @@ pub fn title(i: &StashItem) -> String {
 /// A few words more.
 pub fn about(i: &StashItem) -> String {
     match &i.kind {
-        StashKind::Image(_) => i.picture.map_or(String::new(), |p| format!("{} × {}", p.w, p.h)),
+        StashKind::Image(_) => i.picture.map_or(String::new(), |p| smooth_core::i18n::together(format!("{} × {}", p.w, p.h))),
         StashKind::Code { from, .. } => tr("Code from {}").replace("{}", from),
         StashKind::Text(t) => match t.chars().filter(|c| !c.is_whitespace()).count() {
             n if n > 60 && i.link().is_none() => plural(n as u64, "character", "characters"),
@@ -238,32 +255,31 @@ pub fn tile(ui: &Ui, i: &StashItem, r: Rect, radius: f32) {
     if !ui.p.sees(r) {
         return;
     }
-    let (sign, own) = match &i.kind {
+    let sign = match &i.kind {
         _ if i.face().is_some() => match i.face().and_then(|p| ui.st.icon(&format!("preview:{p}"))) {
             Some(b) => {
                 ui.p.image(&b, r, radius, 1.0);
                 return ui.p.stroke(r, radius, 1.0, c.line);
             }
-            None => (g::PICTURE, hue::ROSE),
+            None => g::PICTURE,
         },
-        StashKind::Text(_) if i.link().is_some() => (g::LINK, hue::MINT),
+        StashKind::Text(_) if i.link().is_some() => g::LINK,
         StashKind::Text(_) => match i.color() {
             Some(col) => {
                 ui.p.fill(r, radius, col);
                 return ui.p.stroke(r, radius, 1.0, c.line);
             }
-            None => (g::TEXT, hue::SKY),
+            None => g::TEXT,
         },
-        StashKind::Code { .. } => (g::KEY, hue::SUN),
+        StashKind::Code { .. } => g::KEY,
         StashKind::Files(f) => {
             let s = (r.h * 0.74).min(34.0);
             return ui.picture(&IconRef::File(f.first().cloned().unwrap_or_default()), r.center(s, s));
         }
-        StashKind::Image(_) => (g::PICTURE, hue::ROSE),
+        StashKind::Image(_) => g::PICTURE,
     };
-    let c = ui.st.dyed(c, own);
-    ui.p.fill(r, radius, c.track);
-    ui.p.icon(sign, r, (r.h * 0.46).min(30.0), c.accent);
+    ui.plate(r, radius, c.track);
+    ui.p.icon(sign, r, (r.h * 0.4).min(22.0), c.dim);
 }
 
 /// A closer look at what is selected, and all that can be done with it.
@@ -274,14 +290,22 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
     match &i.kind {
-        StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
+        StashKind::Image(p) => {
+            more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]);
+        }
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
-        StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
+        StashKind::Text(_) => {
+            more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into()))));
+            more.extend(i.link().filter(|_| !st.peek).map(|_| (g::QR, tr("QR code"), Act::Peek)));
+        }
         StashKind::Code { .. } => {}
     }
     more.push(if i.pinned { (g::UNPIN, tr("Unpin"), Act::StashPin(i.id)) } else { (g::PIN, tr("Keep"), Act::StashPin(i.id)) });
     more.push((g::DELETE, tr("Delete"), Act::StashDelete(i.id)));
-    row = ui.rounds(row, &more.into_iter().map(|(glyph, label, act)| (glyph, label, Some(act))).collect::<Vec<_>>());
+    for (glyph, label, act) in more.into_iter().rev() {
+        ui.icon_button(row.cut_right(36.0).center(34.0, 34.0), glyph, label, act).tip = Some(label.into());
+    }
+    row.cut_right(6.0);
     let paste = tr("Paste");
     if ui.p.measure(paste, 13.0, 600) + 16.0 < row.w {
         ui.button(row, None, paste, Kind::Primary, Act::Paste(i.id));
@@ -296,12 +320,18 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
         facts.push(bytes(p.bytes));
     }
     facts.retain(|f| !f.is_empty());
-    ui.center(&facts.join(" · "), a.cut_bottom(18.0), 12.0, 400, c.dim);
+    ui.center(&facts.join(" · "), a.cut_bottom(18.0), 11.5, 400, c.dim);
     if !matches!(i.kind, StashKind::Text(_)) {
-        ui.center(&title(i), a.cut_bottom(22.0), 14.0, 600, c.text);
+        let line = a.cut_bottom(22.0);
+        ui.p.verbatim(|| ui.center(&title(i), line, 14.0, 600, c.text));
     }
     a.cut_bottom(8.0);
 
+    let s = ui.spot(a, if st.peek { tr("Back") } else { tr("Enlarge") }, 12.0, Act::Peek);
+    s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
+    s.take = Some(Take::Clip(i.id));
+    // Light over it would only dull the picture.
+    s.glow = None;
     if let Some(p) = i.face() {
         // The small one stands in until the large one is there.
         let large = st.icon(&format!("{BIG}{p}"));
@@ -321,32 +351,39 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
             Some(col) => {
                 ui.p.fill(a, 12.0, col);
                 let ink = if col.luminance() > 0.4 { smooth_core::color::Color::BLACK } else { smooth_core::color::Color::WHITE };
-                ui.center(t.trim(), a, 24.0, 600, ink);
+                ui.p.verbatim(|| ui.center(t.trim(), a, 22.0, 600, ink));
             }
             None if i.link().is_some() => {
                 let (t, w) = (t.trim(), a.w - 24.0);
-                let h = ui.p.height(t, 13.0, 400, w).min(120.0);
-                let mut a = a.center(w, 72.0 + 16.0 + 24.0 + 4.0 + h);
-                tile(ui, i, a.cut_top(72.0).center(72.0, 72.0), 20.0);
+                let code = smooth_core::qr::code(t).filter(|_| st.peek);
+                let h = ui.p.height(t, 12.5, 400, w).min(if code.is_some() { 36.0 } else { 120.0 });
+                // For the camera of a phone, so as large as there is room for.
+                let mark = if code.is_some() { (a.h - 16.0 - 24.0 - 4.0 - h).clamp(72.0, 300.0) } else { 72.0 };
+                let mut a = a.center(w, mark + 16.0 + 24.0 + 4.0 + h);
+                let at = a.cut_top(mark).center(mark, mark);
+                match code {
+                    Some(q) => squares(ui, &q, at),
+                    None => tile(ui, i, at, 20.0),
+                }
                 a.cut_top(16.0);
                 let site = title(i);
-                ui.center(site.split(['/', '?', '#']).next().unwrap_or(&site), a.cut_top(24.0), 18.0, 600, c.text);
+                ui.center(site.split(['/', '?', '#']).next().unwrap_or(&site), a.cut_top(24.0), 17.0, 600, c.text);
                 a.cut_top(4.0);
                 ui.p.clip(a);
-                ui.p.text(t, a, TextStyle { size: 13.0, weight: 400, align: Align::Center, color: c.accent, wrap: true });
+                ui.p.text(t, a, TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.accent, wrap: true });
                 ui.p.unclip();
             }
             // A few words get the whole place.
             None if t.trim().chars().count() <= 90 && t.trim().lines().count() <= 3 => {
-                let (t, w) = (t.trim(), a.w - 24.0);
-                let h = ui.p.height(t, 20.0, 400, w).min(a.h);
-                ui.p.text(t, a.center(w, h + 2.0), TextStyle { size: 20.0, weight: 400, align: Align::Center, color: c.text, wrap: true });
+                let (t, w, size) = (t.trim(), a.w - 24.0, if st.peek { 26.0 } else { 19.0 });
+                let h = ui.p.height(t, size, 400, w).min(a.h);
+                ui.p.verbatim(|| ui.p.text(t, a.center(w, h + 2.0), TextStyle { size, weight: 400, align: Align::Center, color: c.text, wrap: true }));
             }
             None => {
                 let a = a.inset(3.0, 2.0);
-                let t: String = t.trim_matches(['\r', '\n']).replace('\t', "    ").chars().take(1600).collect();
+                let t: String = t.trim_matches(['\r', '\n']).replace('\t', "    ").chars().take(if st.peek { 5000 } else { 1600 }).collect();
                 ui.p.clip(a);
-                ui.p.text(&t, a, TextStyle { size: 13.0, weight: 400, align: Align::Left, color: c.text, wrap: true });
+                ui.p.verbatim(|| ui.p.text(&t, a, TextStyle { size: 13.0, weight: 400, align: Align::Left, color: c.text, wrap: true }));
                 ui.p.unclip();
             }
         },
@@ -358,7 +395,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 let mut r = a.cut_top(30.0);
                 ui.picture(&IconRef::File(f.clone()), r.cut_left(24.0).center(22.0, 22.0));
                 r.cut_left(9.0);
-                ui.text(base(f), r, 13.0, 400, c.text);
+                ui.p.verbatim(|| ui.text(base(f), r, 12.5, 400, c.text));
             }
         }
         _ => tile(ui, i, a.center(96.0, 96.0), 22.0),
@@ -371,8 +408,8 @@ fn corner(ui: &mut Ui, i: &StashItem, path: &str, a: Rect) {
     if ui.st.cfg.feeds.float {
         let r = row.cut_right(30.0);
         row.cut_right(6.0);
-        ui.p.fill(r, 15.0, c.sign);
-        ui.p.icon(g::WINDOW, r, 13.0, c.on_sign);
+        ui.p.fill(r, 15.0, c.accent);
+        ui.p.icon(g::WINDOW, r, 13.0, c.on_accent);
         let label = tr("Keep on the screen");
         ui.spot(r, label, 15.0, Act::Float(path.into())).tip = Some(label.into());
     }
@@ -382,13 +419,32 @@ fn corner(ui: &mut Ui, i: &StashItem, path: &str, a: Rect) {
     }
     let label = tr("Copy the text");
     let mut r = row.cut_right((ui.p.measure(label, 12.0, 600) + 44.0).min(row.w)).offset(6.0 * (1.0 - there), 0.0);
-    ui.p.fill(r, 15.0, c.sign.alpha(c.sign.a * there));
+    ui.p.fill(r, 15.0, c.accent.alpha(c.accent.a * there));
     ui.spot(r, label, 15.0, Act::StashText(i.id));
-    let ink = c.on_sign.alpha(c.on_sign.a * there);
+    let ink = c.on_accent.alpha(c.on_accent.a * there);
     r.cut_left(11.0);
     ui.p.icon(g::TEXT, r.cut_left(16.0), 13.0, ink);
     r.cut_left(5.0);
     ui.text(label, r, 12.0, 600, ink);
+}
+/// A QR code, dark on light in every look: some cameras want it that way.
+fn squares(ui: &Ui, q: &Code, a: Rect) {
+    use smooth_core::color::Color;
+    // With the empty edge that belongs to it.
+    let k = a.w / (q.size + 8) as f32;
+    ui.p.fill(a, 14.0, Color::WHITE);
+    for y in 0..q.size {
+        let mut x = 0;
+        while x < q.size {
+            let run = (x..q.size).take_while(|x| q.dark(*x, y)).count();
+            if run > 0 {
+                // A little too large, so that no light comes through between two of them.
+                let run = rect(a.x + (x + 4) as f32 * k, a.y + (y + 4) as f32 * k, run as f32 * k + 0.2, k + 0.2);
+                ui.p.fill(ui.fixed(run, a), 0.0, Color::BLACK);
+            }
+            x += run + 1;
+        }
+    }
 }
 /// A picture as large as fits, but a small one is not blown up much.
 fn framed(ui: &Ui, b: &std::rc::Rc<smooth_compose::Bitmap>, a: Rect) -> Rect {
@@ -418,16 +474,16 @@ pub fn shot(ui: &mut Ui) {
     let Some(i) = shot_item(st) else { return };
     let Some(p) = i.face() else { return };
     let mut a = ui.p.area().inset(SHOT_PAD, SHOT_PAD);
-    let foot = a.cut_bottom(SHOT_FOOT);
+    let mut foot = a.cut_bottom(SHOT_FOOT);
     a.cut_bottom(8.0);
-    ui.p.fill(a, 18.0, c.well);
+    ui.plate(a, 18.0, c.well);
     if let Some(b) = st.icon(&format!("{BIG}{p}")) {
         let (w, h) = (b.w as f32, b.h as f32);
         let k = (a.w / w).min(a.h / h).min(2.0);
         let r = a.center(w * k, h * k);
         ui.p.image(&b, r, if r.h > a.h - 2.0 && r.w > a.w - 2.0 { 18.0 } else { 6.0 }, 1.0);
     }
-    let s = ui.spot(a, &smooth_core::i18n::about(tr("Screenshot"), tr("Draw on it")), 18.0, Act::Edit(p.into()));
+    let s = ui.spot(a, &pair(tr("Screenshot"), tr("Draw on it")), 18.0, Act::Edit(p.into()));
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
     s.take = Some(Take::Clip(i.id));
     // Light over it would only dull the picture.
@@ -435,20 +491,20 @@ pub fn shot(ui: &mut Ui) {
     let inner = a.inset(8.0, 8.0);
     corner(ui, i, p, inner);
     let (r, label) = (rect(inner.right() - 30.0, inner.y, 30.0, 30.0), tr("Close"));
-    ui.p.fill(r, 15.0, c.sign);
-    ui.p.icon(g::CLOSE, r, 11.0, c.on_sign);
+    ui.p.fill(r, 15.0, c.accent);
+    ui.p.icon(g::CLOSE, r, 11.0, c.on_accent);
     ui.spot(r, label, 15.0, Act::ShotAway).tip = Some(label.into());
     let keep = if i.pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Keep")) };
-    let mut foot = ui.rounds(
-        foot,
-        &[
-            (g::EDIT, tr("Draw on it"), Some(Act::Edit(p.into()))),
-            (g::FOLDER, tr("Show in folder"), Some(Act::Reveal(p.into()))),
-            (keep.0, keep.1, Some(Act::StashPin(i.id))),
-            (g::DELETE, tr("Delete"), Some(Act::StashDelete(i.id))),
-        ],
-    );
+    for (glyph, label, act) in [
+        (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
+        (keep.0, keep.1, Act::StashPin(i.id)),
+        (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
+        (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
+    ] {
+        ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), glyph, label, act);
+    }
     foot.cut_left(8.0);
+    foot.cut_right(4.0);
     ui.text(tr("Drag it anywhere"), rect(foot.x, foot.y + 3.0, foot.w, 19.0), 13.0, 600, c.text);
-    ui.text(&about(i), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 12.0, 400, c.dim);
+    ui.text(&about(i), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 11.5, 400, c.dim);
 }

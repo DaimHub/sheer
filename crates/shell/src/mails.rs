@@ -360,8 +360,7 @@ impl App {
         let Some((n, slot)) = self.front() else { return };
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let by = (s.page.view() - 40.0) * if on { 1.0 } else { -1.0 };
-            // A place that is not on the list means the text.
-            s.page.scroll(cx, &What::Mail, by, (-1.0, -1.0))
+            s.page.leaf(cx, &What::Mail, by)
         });
     }
 

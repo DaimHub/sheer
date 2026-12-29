@@ -176,7 +176,7 @@ impl App {
                 self.set(|c| {
                     c.discord.app.clear();
                     if !c.discord.window {
-                        c.bar.order.retain(|i| *i != Island::Discord);
+                        c.bar.put(Island::Discord, None);
                     }
                 });
                 forget(app);
@@ -191,6 +191,15 @@ impl App {
         if self.st.discord.room().is_some() {
             self.st.discord.keyed = true;
             self.tell_discord(Ask::Set(Set::Mute(!self.st.discord.now.voice.silent())));
+        }
+    }
+    /// Where such a slider stands.
+    pub fn discord_stands(&self, s: &Slide) -> f32 {
+        let voice = &self.st.discord.now.voice;
+        if *s == Slide::Mic {
+            voice.mic.level / 100.0
+        } else {
+            voice.ears.level / view::LOUDEST
         }
     }
     pub fn discord_level(&mut self, s: &Slide, v: f32) {

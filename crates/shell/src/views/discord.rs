@@ -5,11 +5,12 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::discord::{No, Person, Side};
 use smooth_core::i18n::{language_code, plural, span, tr};
-use smooth_core::Rect;
+use smooth_core::{rect, Rect};
 use smooth_platform::discord::Way;
 
 const W: f32 = 384.0;
-const PAD: f32 = 18.0;
+const PAD: f32 = 16.0;
+const HEAD: f32 = 52.0;
 const TILE: f32 = 62.0;
 const GAP: f32 = 12.0;
 const ROW: f32 = 44.0;
@@ -105,8 +106,8 @@ pub fn size(st: &State, ctx: Ctx, p: Pane) -> (f32, f32) {
     let d = &st.discord;
     let h = match p {
         _ if !d.ready() => PAD * 2.0 + 180.0,
-        _ if d.by_window() => PAD * 2.0 + HEAD + GAP + TILE + GAP + FOOT,
-        Pane::Call => PAD * 2.0 + HEAD + GAP + 2.0 * TILE + 8.0 + GAP + d.room().map_or(NOBODY, |r| (rows(r.people.len()) * ROW).min(6.5 * ROW)) + GAP + FOOT,
+        _ if d.by_window() => PAD * 2.0 + HEAD + TILE + GAP + FOOT,
+        Pane::Call => PAD * 2.0 + HEAD + TILE + GAP + d.room().map_or(NOBODY, |r| (rows(r.people.len()) * ROW).min(6.5 * ROW)) + GAP + FOOT,
         _ => (PAD * 2.0 + 48.0 + 28.0 + 38.0 + 16.0 + 28.0 + side(d, p).all.len() as f32 * ROW).min(500.0),
     };
     (W, h.min(ctx.h - 24.0))
@@ -152,35 +153,31 @@ fn outside(ui: &mut Ui, mut a: Rect) {
 fn call(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let d = &st.discord;
-    let mut buttons = vec![(g::SETTINGS, tr("Settings"), Some(Act::Open(What::Settings(Page::Discord))))];
+    let mut h = a.cut_top(HEAD);
+    h.cut_bottom(8.0);
+    ui.icon_button(h.cut_right(34.0).center(32.0, 32.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Discord)));
     if d.room().is_some() {
-        buttons.insert(0, (g::WINDOW, tr("Show in Discord"), Some(Act::Discord(OnDiscord::Go))));
+        let b = h.cut_right(34.0).center(32.0, 32.0);
+        ui.icon_button(b, g::WINDOW, tr("Show in Discord"), Act::Discord(OnDiscord::Go)).tip = Some(tr("Show in Discord").into());
     }
-    let h = ui.rounds(a.cut_top(HEAD), &buttons);
-    a.cut_top(GAP);
+    h = rect(h.x + 4.0, h.y, h.w - 12.0, h.h);
     let name = if d.room().is_some() { title(d) } else { "Discord".into() };
+    ui.text(&name, h.cut_top(25.0), 17.0, 600, c.text);
     match not(d) {
-        Some(words) => ui.names(h, &name, words, c.bad),
-        None => ui.names(h, &name, &place(d), c.dim),
+        Some(words) => ui.text(words, h, 12.0, 400, c.bad),
+        None => ui.text(&place(d), h, 12.0, 400, c.dim),
     }
 
     let v = &d.now.voice;
-    // One below the other where they say which microphone it is.
-    let row = if d.by_window() {
-        a.cut_top(TILE).columns(2, 8.0)
-    } else {
-        let first = a.cut_top(TILE);
-        a.cut_top(8.0);
-        vec![first, a.cut_top(TILE)]
-    };
+    let row = a.cut_top(TILE).columns(2, 8.0);
     let off = |off: bool, s| match off {
         true => tr("Off"),
         false if d.by_window() => tr("On"),
         false => used(s),
     };
     let to = |p| (!d.by_window()).then_some(Act::Open(What::Discord(p)));
-    wide(ui, row[0], if v.silent() { g::MIC_OFF } else { g::MIC }, tr("Microphone"), off(v.silent(), &v.mic), !v.silent(), Act::Discord(OnDiscord::Mute), to(Pane::Mic));
-    wide(ui, row[1], if v.deaf { g::MUTE } else { g::HEADPHONES }, tr("Sound"), off(v.deaf, &v.ears), !v.deaf, Act::Discord(OnDiscord::Deafen), to(Pane::Ears));
+    wide(ui, row[0], Act::None, if v.silent() { g::MIC_OFF } else { g::MIC }, tr("Microphone"), off(v.silent(), &v.mic), !v.silent(), Act::Discord(OnDiscord::Mute), to(Pane::Mic));
+    wide(ui, row[1], Act::None, if v.deaf { g::MUTE } else { g::HEADPHONES }, tr("Sound"), off(v.deaf, &v.ears), !v.deaf, Act::Discord(OnDiscord::Deafen), to(Pane::Ears));
     a.cut_top(GAP);
     let foot = a.cut_bottom(FOOT);
     a.cut_bottom(GAP);
@@ -210,12 +207,12 @@ fn device(ui: &mut Ui, mut a: Rect, p: Pane) {
     let r = a.cut_top(28.0).inset(4.0, 0.0);
     let loud = if p == Pane::Mic { tr("How loud you are") } else { tr("How loud the others are") };
     match not(d) {
-        Some(words) => ui.text(words, r, 13.0, 400, c.bad),
-        None => ui.text(loud, r, 13.0, 600, c.dim),
+        Some(words) => ui.text(words, r, 12.5, 400, c.bad),
+        None => ui.text(loud, r, 12.5, 600, c.dim),
     }
-    ui.slider(a.cut_top(48.0), s.level / most, Some(if p == Pane::Mic { g::MIC } else { g::HEADPHONES }), loud, slide);
+    ui.slider(a.cut_top(38.0), s.level / most, Some(if p == Pane::Mic { g::MIC } else { g::HEADPHONES }), loud, slide);
     a.cut_top(16.0);
-    ui.text(if p == Pane::Mic { tr("Speak into") } else { tr("Play through") }, a.cut_top(28.0).inset(4.0, 0.0), 13.0, 600, c.dim);
+    ui.text(if p == Pane::Mic { tr("Speak into") } else { tr("Play through") }, a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
     ui.out.body = Some((a, s.all.len() as f32 * ROW));
 }
 
@@ -225,20 +222,18 @@ pub fn body(ui: &mut Ui, p: Pane) {
     let mut a = ui.p.area();
     if p != Pane::Call {
         let s = side(d, p);
-        ui.rows(a, s.all.len(), ROW, 16.0);
         for x in &s.all {
             let on = if p == Pane::Mic { OnDiscord::Mic(x.0.clone()) } else { OnDiscord::Ears(x.0.clone()) };
-            choice(ui, a.cut_top(ROW), called(x), x.0 == s.device, Act::Discord(on));
+            choice(ui, a.cut_top(ROW).inset(0.0, 2.0), called(x), x.0 == s.device, Act::Discord(on));
         }
         return;
     }
     let people = d.room().map_or(&[][..], |r| &r.people);
-    ui.rows(a, people.len().min(MOST), ROW, 56.0);
     for p in people.iter().take(MOST) {
-        person(ui, a.cut_top(ROW).inset(14.0, 0.0), p);
+        person(ui, a.cut_top(ROW).inset(4.0, 0.0), p);
     }
     if people.len() > MOST {
-        ui.text(&plural((people.len() - MOST) as u64, "and one more", "and {} more"), a.cut_top(ROW).inset(4.0, 0.0), 13.0, 400, c.faint);
+        ui.text(&plural((people.len() - MOST) as u64, "and one more", "and {} more"), a.cut_top(ROW).inset(4.0, 0.0), 12.5, 400, c.faint);
     }
 }
 
@@ -246,9 +241,8 @@ fn person(ui: &Ui, mut r: Rect, p: &Person) {
     let c = ui.c;
     let f = r.cut_left(30.0).center(30.0, 30.0);
     match p.face.as_ref().filter(|_| ui.p.sees(f)).and_then(|_| ui.st.icon(&picture(p))) {
-        Some(b) => ui.p.image(&b, f, 15.0, 1.0),
-        // Who says nothing is a little further back.
-        None => face(ui.p, &p.name, &p.id, f, if p.mute || p.deaf { 0.5 } else { 1.0 }),
+        Some(b) => portrait(ui.p, &b, f),
+        None => face(ui.p, &c, &p.name, f, 1.0),
     }
     if p.talks {
         ui.p.ring(f.cx(), f.cy(), 17.5, 2.0, 1.0, c.good, c.good);

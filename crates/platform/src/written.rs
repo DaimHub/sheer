@@ -12,9 +12,10 @@ const LEAST: u32 = 64;
 pub struct Reader(OcrEngine);
 
 impl Reader {
-    /// Nothing when Windows can read none of the languages the user has.
+    /// For one of the languages the user has, or else for any that Windows can read. Nothing if there is none.
     pub fn new() -> Option<Self> {
-        OcrEngine::TryCreateFromUserProfileLanguages().ok().map(Self)
+        let any = || OcrEngine::AvailableRecognizerLanguages().ok()?.into_iter().find_map(|l| OcrEngine::TryCreateFromLanguage(&l).ok());
+        OcrEngine::TryCreateFromUserProfileLanguages().ok().or_else(any).map(Self)
     }
     /// What is written there, an empty text for nothing.
     pub fn read(&self, p: &Pixels) -> Result<String> {

@@ -110,6 +110,7 @@ impl App {
             let Some(e) = quickadd::parse(&text, self.st.now, self.st.day) else { return };
             self.st.own.push(OwnEvent { title: e.title, start: e.day.at(e.minutes.unwrap_or(0)), every: e.every });
             self.events_changed();
+            self.written = Some(self.st.own.len() - 1);
         }
         self.st.drafts.insert(f, TextBox::default());
         self.dirty |= topic::EDIT;

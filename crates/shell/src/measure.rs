@@ -425,7 +425,7 @@ fn views(a: &mut App, runs: usize, warm: bool, to: &str) {
     }
 
     // The same state again and again. Whatever is painted then is painted for nothing.
-    let bits: Vec<u32> = (0..32).map(|i| 1 << i).collect();
+    let bits: Vec<u64> = (0..64).map(|i| 1 << i).collect();
     let again = |a: &mut App, r: &mut Report, name: &str, what: &What| {
         let mine = match what {
             What::Island(_) => a.st.cfg.bar.order.iter().fold(0, |t, i| t | views::topics(&a.st, &What::Island(*i))),

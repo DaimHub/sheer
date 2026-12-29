@@ -85,7 +85,7 @@ pub fn event(st: &State, text: &str) -> String {
 pub fn later(st: &State) -> Vec<(String, i64)> {
     let (now, today) = (st.now - st.now.rem_euclid(60), st.today());
     let named = |name: &str, d: Date, m: i64| (format!("{name}, {}", st.clock(m)), d.at(m));
-    let monday = today.week_start(true).add(7);
+    let monday = today.week_start(0).add(7);
     let mut v = vec![(tr("In 10 minutes").to_string(), now + 600), (tr("In an hour").to_string(), now + 3600)];
     if minutes(now) < EVENING - 60 {
         v.push(named(tr("This evening"), today, EVENING));
@@ -110,10 +110,10 @@ pub fn row(ui: &mut Ui, r: Rect, i: usize) {
     ui.p.shows = shows;
     let hit = rect(r.x, r.y + 1.0, r.w, r.h - 2.0);
     if st.editing == Some(i) {
-        ui.p.fill(hit, ROW_CORNER, c.track);
+        ui.p.fill(hit, 10.0, c.track);
     }
     let when = when(st, t);
-    let s = ui.spot(hit, &t.text, ROW_CORNER, Act::TodoDone(i));
+    let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
     s.role = Role::Toggle(t.done);
     s.detail = about(st, t);
     s.alt = Act::Open(What::Menu(Menu::Todo(i)));
@@ -130,8 +130,8 @@ pub fn row(ui: &mut Ui, r: Rect, i: usize) {
         } else {
             c.faint
         };
-        let w = ui.p.measure(&when, 12.0, 400).ceil() + 2.0;
-        ui.right(&when, r.cut_right(w), 12.0, 400, col);
+        let w = ui.p.measure(&when, 11.5, 400).ceil() + 2.0;
+        ui.right(&when, r.cut_right(w), 11.5, 400, col);
         if t.bell.as_ref().is_some_and(|b| b.every.is_some() || b.round.is_some()) {
             r.cut_right(5.0);
             ui.p.icon(g::REPEAT, r.cut_right(12.0), 11.0, col);

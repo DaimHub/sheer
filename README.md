@@ -8,17 +8,18 @@
 Sheer takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one file, written in Rust and
 drawn by the compositor that Windows itself uses. There is no browser engine in it, no background service and no account.
 
-It is a modified copy of [Smooth](https://github.com/fursonek/smooth) 0.6.0 by fursonek and others, changed since December 2026,
+It is a modified copy of [Smooth](https://github.com/fursonek/smooth) by fursonek and others, changed since December 2026 and joined with its version 0.7.1,
 and could not exist without it. The people behind Smooth have nothing to do with Sheer, so please bring questions and
 problems with Sheer [here](https://github.com/daimhub/sheer/issues).
 
 ## Getting it
 
-1. Download `sheer.exe` from the [latest release](https://github.com/daimhub/sheer/releases/latest).
+1. Download `sheer.exe` from the [latest release](https://github.com/daimhub/sheer/releases/latest), or `sheer-arm64.exe` for a PC with an ARM processor.
 2. Open it. Three short questions, and the bar is there.
 
 The file is not signed, so Windows may say that it protected your PC: *More info*, then *Run anyway*. The release says what
-the SHA-256 of the file should be, and that it was built by GitHub from the code you see here.
+the SHA-256 of the file should be, and that it was built by GitHub from the code you see here. The guide says
+[what to do](docs/GUIDE.md#if-microsoft-defender-calls-it-a-trojan) if Microsoft Defender takes it for something else.
 
 | | |
 |---|---|
@@ -29,19 +30,23 @@ the SHA-256 of the file should be, and that it was built by GitHub from the code
 | `sheer.exe --restore` | bring the taskbar and the mouse pointers of Windows back, whatever happened |
 | `sheer.exe --uninstall` | remove it, with everything it added elsewhere |
 
-It needs Windows 11 on x64. When there is a new version the bar says so, and nothing is installed without your click.
+It needs Windows 11, on x64 or ARM64. When there is a new version the bar says so, and nothing is installed without your click.
 
 ## What it does
 
 **The bar** has an island for each thing: your apps, the date with whatever goes on, the weather, the processor, the memory, the
-disks, the network. Everything can be dragged to another place, and it hides by itself if you like. Panels grow out of
-the island you click, on the screen where you click it.
+graphics card, the disks, the network, your virtual desktops. It is at the bottom, at the top or upright at a side, and everything on it can be dragged to another place, in the middle or
+at one of its ends. It hides by itself if you like. Panels grow out of the island you click, on the screen where you click it. Apps show their badges, take
+files that are dropped on them, and can have an icon for every window.
 
 **A status bar** along the top of the screen, if you want one: the app in front at the left, the signs and the time at the
 right, with a glass of its own and islands behind the signs or none.
 
-**Start and search** open with the Windows key, or with any keys you choose: apps, files, settings, sums, units, a timer, a
-to-do, and the web.
+**Start and search** open with the Windows key, or with any keys you choose: apps in folders of your own or in a list with letters, files, settings, the tools of
+Windows, sums, units, a timer, a to-do, and the web. A slip of the fingers does no harm.
+
+**Music** has its keys and its words on the bar, line by line if you like. **The quick settings** have the tiles you choose, in your order, the batteries
+of your devices and a way to eject a stick. **Time** has a stopwatch, timers that ring, reminders before appointments and a second calendar below the first.
 
 ![Windows side by side, the one in front with an outline](docs/images/windows.webp)
 
@@ -63,15 +68,19 @@ bar. **Calls in Discord** have an island with the microphone, the sound and the 
 
 ![Light theme: the calendar, the weather and what was copied](docs/images/light.webp)
 
-**What you copied** is kept in a list, and words in pictures are found and copied too. A screenshot can be drawn on, or
+**What you copied** is kept in a list, encrypted for your account, and words in pictures are found and copied too. A link becomes a QR code for your phone. A screenshot can be drawn on, or
 stay on the screen above everything. **The glass** is frosted or see-through, for the bar, the panels and the status bar each as
-you like it, in a dark and in a light theme. **Mouse pointers** come in three sets, and those of Windows are one click away.
+you like it, in a dark and in a light theme, and one slider rounds the corners of everything or makes them square. **Mouse pointers** come in three sets, and those of Windows are one click away.
+
+It works with a finger, with the keyboard and with a screen reader, follows the contrast themes of Windows, and is calmer while Windows saves energy.
 
 There is more in the [guide](docs/GUIDE.md). The pictures are drawn by the program itself, with made-up people, files and letters, and show
 several panels at once. The windows in the second one are only drawings.
 
 **Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
-简体中文, 繁體中文 and 한국어. It follows the language of Windows, or the one you choose under *Settings → General*.
+简体中文, 繁體中文 and 한국어. It follows the language of Windows, or the one you choose under *Settings → General*. Another 24 have what comes from Smooth, and
+English for the rest: Bahasa Indonesia, Català, Dansk, Eesti, Hrvatski, Latviešu, Lietuvių, Nederlands, Norsk bokmål, Română, Slovenčina, Slovenščina, Srpski, Suomi, Svenska, Ελληνικά,
+Български, Қазақша, Українська, العربية, فارسی, हिन्दी, বাংলা and ไทย. Arabic and Persian are laid out from right to left.
 
 ## Your taskbar always comes back
 
@@ -84,29 +93,44 @@ several panels at once. The windows in the second one are only drawings.
 
 ## Privacy
 
-There is no account and no tracking. Settings, notes, to-dos and what you copied live in `%LOCALAPPDATA%\Sheer` and nowhere else.
-Passwords are in the vault of Windows. One thing asks the internet from the start, and can be switched off under *Settings → About
+There is no account and no tracking. Settings, notes, to-dos and what you copied live in `%LOCALAPPDATA%\Sheer` and nowhere else, what you copied encrypted for
+your Windows account. Passwords are in the vault of Windows. One thing asks the internet from the start, and can be switched off under *Settings → About
 and privacy*: a few times a day Sheer asks GitHub for a new version. Everything else only once you switch it on:
 
 | | |
 |---|---|
-| Weather | the town you typed, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
+| Weather, and the air if you ask for it | the town you typed, then its coordinates (or those of where you are, to about a kilometre, if you choose that), to [Open-Meteo](https://open-meteo.com) |
 | Calendars | the `.ics` addresses you add |
 | Mails | your mail server, encrypted, and no other. Pictures in letters are not loaded |
 | Phone | the phone itself, encrypted, in your own network |
 | Discord | the Discord on this PC. Its own server only if you register an application of your own there |
 | GitHub activity | your public page, once you enter a user name |
-| Limits of AI plans | the `https://` addresses you add, if any |
+| Words of songs | title and artist of each song you play, once, to [LRCLIB](https://lrclib.net) |
+| Limits of AI plans | the `https://` addresses you add, if any. Claude Code and Codex ask their own makers when you let Sheer start them |
+
+A program in the place of the taskbar sees more than most. None of this leaves your computer:
+
+- **Keys.** To answer <kbd>Win</kbd>, <kbd>Alt</kbd>+<kbd>Tab</kbd> and the volume keys before Windows does, every key passes through
+  [a hook](crates/platform/src/keys.rs), which some virus scanners warn about. It picks out its shortcuts and lets the rest through. Only while the window
+  switcher is open does it take what you type there.
+- **Sound.** While the wave of the music is on the screen, Sheer measures what the speakers play. Nothing is kept but the height of five bars. It never
+  records a microphone or a camera, and only asks Windows which programs do.
+- **Screen.** Windows draws the previews of windows itself, without giving Sheer the pictures. Only the colour picker looks at the screen, at the one point under
+  the pointer.
+- **Files of others.** The list of notifications of Windows, the recent files, what browsers note about downloads, the lists of games of Steam, and what T3 Code, the
+  Claude app, Codex, Copilot, OpenCode and Orca keep about limits and sessions. The settings of Claude Code are changed when you connect it, with a copy of the old
+  file beside them.
 
 ## Known limits
 
 - It is young, and has not been tried on many computers yet.
 - Windows shows a warning for the file, because it is not signed.
-- Virtual desktops and Win+Tab stay with Windows. Night light and casting open the page Windows has for them.
-- While a program that runs as administrator is in front, the Windows key and Alt+Tab behave as usual.
+- Virtual desktops and Win+Tab stay with Windows. The island for them presses its shortcuts. Casting opens the page Windows has for it.
+- While a program that runs as administrator is in front, Windows keeps its keys from other programs, and some games do the same. The Start menu of Windows may be
+  seen there for a moment before that of Sheer takes its place, and Alt+Tab is the one of Windows.
 - Outlook and Hotmail take no passwords from other programs, so these mailboxes cannot be added. On an iPhone, KDE Connect passes on
   neither notifications nor messages.
-- Not tried: touch screens, input method editors, ARM64.
+- Not tried by us: touch screens, input method editors, PCs with an ARM processor.
 
 ## Building it
 

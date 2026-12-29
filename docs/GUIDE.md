@@ -5,49 +5,106 @@ What there is in Sheer, and where to set it. Nearly everything has a switch; a f
 **First steps.** A right click on an empty place of the bar opens its menu, with the settings in it. The Windows key opens Start. Whoever
 has used Smooth before finds the same settings here; they are copied, so neither program changes those of the other. Opening another version
 of `sheer.exe` while one runs is enough: it takes the place of the one that runs, and that one stays next to it under its number, such as
-`sheer-1.0.0.exe`.
+`sheer-1.0.0.exe`. *Settings → General* can install it, so that it is in Start and under *Installed apps*, and *Settings → About and privacy*
+writes all settings into a file, for another PC or to be safe, and reads them from one. `config.toml` can be changed by hand too: it counts as
+soon as it is saved.
 
 **Beside other programs.** As long as another program has taken the place of the taskbar, that one keeps the taskbar and the keys, and
 Sheer only stands beside it, also when the other one is started later. Its bar is at the top of the screen then, out of the way. It
-leaves while a window reaches it, and the middle of the edge brings it back; *Settings → Place and apps* can send it to the bottom. Sheer
+leaves while a window reaches it, and the middle of the edge brings it back; *Settings → Place and layout* can send it elsewhere. Sheer
 never ends the other program. Once that has ended by itself, the menu of the bar and *Settings → General* offer to take the taskbar and
 the keys.
 
-**The look.** The glass is nearly black and has no colour, what lies on it is grey and
-round, and what is chosen is white. Bright colours are for small signs alone, one for each subject: violet for Discord
-and the windows, yellow for notes, green for the phone and what is to be done. Under *Settings → Appearance* the glass
-is frosted or see-through, made of the wallpaper or solid. How much shines through goes from nothing to nearly
+**The look.** Everything is laid out and drawn as in Smooth, on glass that is nearly black and has no colour, without a shadow: glass ends at
+a thin line of light. What is chosen is white. Under *Settings → Appearance* it can have a colour of its own instead, take that of the
+wallpaper or of Windows, or have another one in each panel: violet for Discord and the windows, yellow for notes, green for the phone. The
+glass is frosted or see-through, made of the wallpaper or solid, and comes in six colours. How much shines through goes from nothing to nearly
 everything, once for the bar and once for the panels. See-through panels stop at a quarter, so that what is on them can be read
-in front of any window. The glass comes in six colours, and the bright colours can be
-one for everything too. Nothing casts a shadow: glass ends at a thin line of light. All of this is there in the light
-theme too.
+in front of any window. All of this is there in the light theme too.
 
-The text is set in [Inter](https://rsms.me/inter/), which comes along in five weights under the SIL Open Font Licence
-(`crates/shell/res/inter/OFL.txt`). The typeface of Windows is a click away.
+**Round corners** are one slider for the bars, the panels, the cards, the buttons and all the rest, from square to as round as in Smooth, which is
+how it is at first. Faces, dots and rings stay round. The slider is under *Settings → Appearance*, next to the size, which goes from 70 to 150 %, and the
+thin line around the glass can be clearer or left out.
+
+With a contrast theme of Windows the colours of that are used, on plain backgrounds, with outlines around cards, buttons and fields. While
+Windows saves energy, Sheer does as well: it is calmer, the glass is made of the wallpaper, and nothing keeps moving. *Settings → Appearance → Motion* can
+have that always or never.
+
+The text is in the typeface of Windows. [Inter](https://rsms.me/inter/) is a click away: it comes along in five weights under the SIL Open
+Font Licence (`crates/shell/res/inter/OFL.txt`). So is any other one that is installed.
 
 **Settings in sections.** The pages are in groups, every page has titled sections, and a field
 finds a setting by its name. The window stays open beside the bar, the panels and Start, so that a change can be tried
 at once. It is taken anywhere by its head, to another screen too, and opens there the next time; a double click on the head
 puts it back in the middle. Switches, choices, sliders, ticks and rows that come and go move to where they belong, and one page fades
-into the next.
+into the next. At the foot of a page is a button that puts it back to how it was at first; what you pinned, hid or named stays.
+
+**The place of the bar.** It is at the bottom, at the top, or upright at the left or the right edge, where the islands stand below each other and
+no text is turned. Islands can be in the middle or at one of its two ends: drag them there, or choose under *Settings → Islands*. *As in Windows* puts Start and the apps on the
+left and the rest on the right. How far it is from the edge goes down to touching it, a strip of glass can lie behind all of it, always or while a
+window is maximised, and *Lock the layout* keeps anything from being dragged by accident. With several screens each one can have a bar or not, hide it by itself
+or not, and leave out islands: choose the screen at the top of the pages *Place and layout* and *Islands*.
+
+**A bar that hides** leaves always, or only while a window reaches it. The edge of the screen brings it back. A thin line can show where, which turns
+amber when a program wants you, or the bar comes out by itself then and stays until you have looked.
+
+**Islands.** Besides the apps and the date there is one for each of these: the memory, the processor, the graphics card, the disks, the network, your virtual desktops,
+the time in front of the screen, the wallpaper, the way to the desktop, the limits of AI plans, your activity on GitHub, and the mails, the phone and the calls below. *Settings → Islands* switches them on and says when one finds
+no room. The meters come in full, compact or as a number alone, and in their panels a click on a program can end it. On the island of the desktops a
+click goes to one of them, the wheel to the next, and a right click adds or closes one.
 
 **The date tells what goes on.** On its island the music, a timer, a download or a message comes in front of
 the time. *Home* is a small house on it that is always there, or a bell with the number of new notifications. The part with the
-sound opens the sound, with a switch to mute it.
+sound opens the sound, with a switch to mute it. The clock can have seconds, the date comes in three forms, beside or below the time, and each of the signs can be left out. The
+language of the keyboard stands there as soon as there is more than one, and small rings can show the batteries of what is connected over Bluetooth.
 
-**Start.** The line to write in has nothing around it. Below are the pinned apps and the last four
-files, with when they were open and where they are, and at the foot all apps, a way to tick those that should be
-pinned, the settings of Windows, lock, sleep and the way out.
+**Music.** While something plays its title is on the island of the date, for as long as you like: *Settings → Islands* switches it off, or one player alone. Point at it
+for the keys. A thin line can show how far the song is, a click can open the player alone instead of all of *Home*, and the words of the song can
+run along, line by line, with all of them in *Home*, where a click jumps to a line. The words come from [LRCLIB](https://lrclib.net), which is told the title
+and the artist, so they are off until you switch them on.
+
+**Timer, stopwatch and appointments** are in *Home*. A timer rings if you like, offers five more minutes, and goes on after a restart. A break can follow the time of
+focus by itself, and at its end you hear who has written in the meantime. *Settings → Home panel* can have you reminded 5 to 60 minutes before an appointment, and when
+it has a video call, a click joins it. “Dentist 5 January at 3 pm” is enough to write one down. A second calendar, such as the lunar one or the Hebrew one, can stand below the days of the month, or
+the months themselves go by the Persian, the Islamic or the Hebrew one (*Settings → General*).
+
+**The weather** has seven days with the chance of rain, the hours of the day that is clicked, the UV index and the next sunrise or sunset, and the quality of the
+air if you ask for it. It is that of a town, or of where you are: Windows is asked for that once, and only to about a kilometre.
+
+**Start.** It has the pinned apps, the last files and all apps, as tiles or as a list with letters, and the way out at its foot. Drag a pinned app to
+where you like it, or onto another one, which makes a folder of the two; <kbd>Ctrl</kbd> and an arrow do the same without a mouse. *Choose apps* ticks those that should be pinned. It
+grows out of the bar, stands in the middle of the screen or opens at its button, in three sizes, and each part can be left out under *Settings → Start and search*. If you would
+rather have the Start menu of Windows, it can stay.
+
+The search finds apps, also those that are only on your desktop, files, settings, the tools of Windows, sums, units and dates such as `today + 90`. It forgives one slip of the fingers, finds names with
+accents without them, and puts first what you chose for the same letters before. An arrow to the right reaches what can be done with a result, such as running it as
+administrator. The web is searched with the engine of your choice or an address of your own, and the program Everything finds the files if you let it.
+
+A right click on the Start button, or <kbd>Win</kbd>+<kbd>X</kbd>, has the tools of Windows, a terminal and the ways out. With <kbd>Shift</kbd> held, *Restart*
+leads to the recovery options of Windows.
+
+**The apps on the bar** show their badges, how far they are with a copy, and that they want you, and a right click lists what they offer themselves and the files they opened last. A click goes to the next window of
+an app, shows all of them, or every window has an icon of its own; every profile of a browser has one in any case. A file that is dropped on an app is opened by it. If you wait instead, its
+window comes forward, to drop the file there. A program that is dropped between the apps is pinned. Under *Settings → Apps and windows* are the apps
+you used last, a recycle bin, how much icons grow under the pointer, the marks under open ones, and *Peek at windows*, which shows a window whole
+while you point at its preview.
+
+**The quick settings** have the tiles you choose, in your order, under *Settings → Quick settings*. More of them wait there: dark mode, airplane mode, hotspot, VPN, energy saver, all microphones, and what
+a second screen shows. Headphones that are paired connect with a click, the batteries of what is connected are listed, a stick or a disk has a line to eject it while it is plugged in, and icons of programs in
+the background can be dragged onto the bar.
 
 **Words in pictures.** What is written in a screenshot or a copied picture is read by Windows itself, on this
 PC. The list under Win+V finds a screenshot by its words and shows the line, and a button on the picture copies the text.
 *Settings → Clipboard, notes, files* switches it off, and what was read is forgotten then.
 
+**The rest of what you copied.** A link can be shown as a QR code for your phone, a colour can be copied as rgb or hsl, and the space key or a click on a picture shows it as large
+as there is room. The list is encrypted for your Windows account. It holds 50, 150 or 500 things, and forgets them after a day, a week, a month or never.
+
 **Numbers on the apps.** Holding the Windows key for a third of a second shows on each app of the main
 screen the number that opens it together with that key. A hidden bar comes out for it. Letting go does nothing else, and a
-quick press opens Start as always. The switch is under *Settings → Place and apps*.
+quick press opens Start as always. The switch is under *Settings → Apps and windows*.
 
-**The sign of the Start button.** *Settings → Place and apps* has eleven of them: the mark of Sheer, four drops, dots, a ring, a
+**The sign of the Start button.** *Settings → Place and layout* has eleven of them: the mark of Sheer, four drops, dots, a ring, a
 square, two lines and others that are as plain. They have their own colour, that of the text or a bright one, on the bar and on the status
 bar. A picture of one's own can take their place.
 
@@ -63,7 +120,11 @@ two come at once the second waits for its turn. A screenshot goes first and stay
 not counting the time somebody looks at it, drags it or has its panel open, nor the time Windows needs to read it. Once that is
 done, a button beside it copies its text.
 
-**A status bar.** Off at first, and switched on under *Settings → Place and apps*. It lies along
+With several screens you choose which of them tells. The banners of Windows can be hidden, so that nothing shows twice; calls, alarms and reminders keep theirs. Nothing is shown while your screen is
+shared, recorded or on a projector, and new ones can show over a video or a game in full screen, or not. A right click on a message keeps its app
+quiet from then on. In *Home* those of one app are together: the newest shows, and a click on the number lists the rest.
+
+**A status bar.** Off at first, and switched on under *Settings → Status bar*. It lies along
 the top of each screen, with the app in front and the title of its window at the left, and the signs, the weather and
 the time at the right. What is opened from it hangs down below it. The bar with the apps has no date then, until
 something goes on. Windows are kept off it, and it leaves for what is full screen. It has a glass like that of the bar, or one
@@ -73,7 +134,7 @@ that is dragged takes its island along.
 
 **Mouse pointers.** Under *Settings → Appearance* one can keep those chosen in Windows (*Unchanged*, which may
 be those of another program), take those Windows brings along, or one of three sets of our own: dark glass, white, and all in the
-bright colour. Each of ours has the 17 pointers Windows knows, two of them moving, with round tips and without a shadow, in the
+accent colour. Each of ours has the 17 pointers Windows knows, two of them moving, with round tips and without a shadow, in the
 colours of everything else and in three sizes that follow the one set in Windows, made anew for every screen. The files are in `pointers` in the folder above.
 What Windows used before is written down in `pointers.json` and comes back when Sheer ends, also after a crash;
 `sheer.exe --restore` does it by hand.
@@ -187,7 +248,7 @@ lights up as long as a session of Claude Code waits for an answer: a permission,
 once, with the name of the folder. A click on either goes to the window of that session, and the panel has all of them with what
 they are up to. Nothing is said about the session one is looking at. *Settings → Claude* can have it speak up when one has
 finished too, or never. It works for the terminal, the editors and the app on this computer, after one click on *Connect*, which
-adds hooks to the settings of Claude Code; *Disconnect* takes them out again. What runs elsewhere, a chat in the app or a session
+adds hooks to the settings of Claude Code; *Disconnect* takes them out again. The agents of T3 Code, GitHub Copilot and OpenCode can speak up in the same way, once you switch that on. What runs elsewhere, a chat in the app or a session
 in the cloud, is known only by the notifications of the app, so there they have to be switched on.
 
 **Every shortcut can be changed.** *Settings → Shortcuts* has all of them. A click on the keys of one waits for
@@ -208,9 +269,9 @@ back into the island when it closes. Start grows out of the apps, which stay in 
 belongs to a single app, the menus and the bubbles unfold from beside their button. The settings and Alt+Tab, which belong to no
 button, come up in the middle of the screen. Windows can switch all of this off (*Accessibility → Visual effects*).
 
-**The clock opens the calendar.** It has a panel of its own, with the month, what is planned on a day and a line to add to it. *Home* keeps
-the timer, the stash, what is to be done, the notes and the notifications, with more room for the lists. An
-appointment that comes up opens the calendar too.
+**The clock opens the calendar.** It shows the month, what is planned on a day and a line to add to it, and so does an appointment that
+comes up. *Home* has the week at its foot, below the timer, the stash, what is to be done, the notes and the notifications, and a click on the
+name of the month unfolds it. *Settings → Home panel* takes it away there, and then the lists have its room.
 
 **Passwords stay out of the stash.** What a password manager or a browser marks as private was never kept. Now
 a password made for one program, as Google, Yahoo and Apple make them, a private key and the key of a service are left out as
@@ -219,13 +280,20 @@ well, those of before are removed at the next start, and whatever is pasted into
 **One app louder or quieter.** With the pointer on an app in the bar, the mouse wheel changes the
 volume of that app alone, and the island of the date shows how loud it is. Meanwhile the app stays where it is, and the rest of the bar
 makes room on the other side. Down to nothing is the same as muted. Over the date the wheel is for everything, as before.
-*Settings → Place and apps* switches it off.
+*Settings → Apps and windows* switches it off, or has the wheel go through the windows of the app.
 
 **Alt+Tab in three ways.** Besides the pictures of all windows it can show one icon for each of them,
 with the name of the chosen one below, or a list of the names next to one large picture of the chosen one. A click on that
 picture goes to the window, and the button above it closes it. Typing, the numbers, the arrows and Delete are the same in
-all three; in the list the up and down arrows go on at the other end. *Settings → Shortcuts* has the choice, right under
-Alt+Tab.
+all three; in the list the up and down arrows go on at the other end. *Settings → Apps and windows* has the choice. It can also show
+the windows of this screen only, open at the bar, and choose by click alone. <kbd>Alt</kbd> and the key above Tab can go through the windows of the app in front
+(*Settings → Shortcuts*).
+
+**With a finger** a tap is a click, holding still opens the menu, lists scroll and go on when they are pushed, and islands and apps are dragged along the bar. A tap on a field
+calls the keyboard of Windows, and the panel makes room for it.
+
+**Forty languages.** Sheer follows the language of Windows, or the one you choose under *Settings → General*. Arabic and Persian are laid out from right to left. What
+came from Smooth is translated into all of them. What is new in Sheer is translated into sixteen, and in English in the others.
 
 | | |
 |---|---|
@@ -244,3 +312,59 @@ Alt+Tab.
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | tick this line, or make a box of it |
 | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> | this line of a list one step in or out |
 | <kbd>Ctrl</kbd>+<kbd>Page Up</kbd> <kbd>Page Down</kbd> | the note before this one or after it |
+| <kbd>Win</kbd>+<kbd>X</kbd> | the tools of Windows, a terminal and the ways out |
+| <kbd>→</kbd> at the end of what was typed | in the search: to the buttons of the chosen result |
+| <kbd>Shift</kbd> and a click on an app, or a middle click | a new window of it |
+| <kbd>Space</kbd> | in the list under Win+V: the chosen thing, as large as there is room |
+
+## Several accounts of Claude Code
+
+If you keep them apart with `CLAUDE_CONFIG_DIR`, each account shows up on its own, named after its folder: `.claude-work` is *Claude work*. Sheer connects one
+folder by itself. For the others, copy the `statusLine` part of that `settings.json` into theirs. Claude Code inside WSL can use the same command, with the path of
+Linux and `WSLENV=CLAUDE_CONFIG_DIR` in front of it.
+
+If you allow it under *Settings → Claude*, Sheer starts Claude Code and Codex now and then, hidden and for a moment, to ask them how much is left. They use their own sign-in.
+Sheer never signs in anywhere for this, and never reads the keys of another program.
+
+## Limits from anywhere
+
+*Settings → Claude → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this can put a limit on the bar:
+
+```json
+{
+  "name": "Build minutes",
+  "windows": [{ "label": "Month", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }]
+}
+```
+
+`used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both may be left out. For several
+accounts, give a list of these, or `{"accounts": [...]}`. A file is read again as soon as it changes, an address every five minutes.
+
+Where you pay by use there is no share, only what is left. Give that instead, or next to the windows:
+
+```json
+[
+  { "name": "API", "balance": 12.40, "currency": "USD" },
+  { "name": "Work", "maker": "Claude", "windows": [{ "label": "Spending", "used": 250, "of": 1000, "currency": "USD" }] }
+]
+```
+
+`currency` is a code of three letters, or a word such as `credits`. `maker` names the service an account belongs to, so that accounts of one service stand
+together. What [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/) and
+[OpenRouter](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) answer to a question for the balance is understood as it is: a script that
+asks them now and then and saves the answer is enough. The key stays with that script. What `agy usage --json` of Antigravity prints is understood in the same way.
+
+## If Microsoft Defender calls it a trojan
+
+First check that your file is the published one. In PowerShell, this should print the sum that the
+[release page](https://github.com/daimhub/sheer/releases) shows next to the file:
+
+```
+(Get-FileHash .\sheer.exe -Algorithm SHA256).Hash
+```
+
+If it differs, do not run the file. If it is the same, you have the published file, and Microsoft can look at it again: send it as a
+[suspected false alarm](https://www.microsoft.com/wdsi/filesubmission), with the name Defender gave. Names that end in `!ml` come from machine learning and not from a
+known virus. Please leave Defender switched on.
+
+Each release also carries a proof that GitHub built it from this source: `gh attestation verify sheer.exe -R daimhub/sheer`.

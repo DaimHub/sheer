@@ -1,56 +1,147 @@
 //! Start and search are one panel: typing turns the first into the second.
 use super::bar;
 use crate::layout::resting;
+use crate::overlay::floats;
 use crate::search::verb;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
-use smooth_core::date::{minutes, Date};
-use smooth_core::i18n::{capital, day_month, tr, weekday};
+use smooth_core::applist::{self, Row};
+use smooth_core::color::Color;
+use smooth_core::config::{AppsAs, Edge, Island, StartAt, StartSize};
+use smooth_core::i18n::tr;
+use smooth_core::start::{Target, Tile};
 use smooth_core::{rect, Rect};
-use smooth_platform::util::to_local;
 
 const PAD: f32 = 18.0;
-/// The line one writes in, with nothing around it, and what is below it up to the first apps.
-const LOOK: f32 = 46.0;
-const AIR: f32 = 14.0;
-/// The buttons in its last row, and what is above them.
-const FOOT: f32 = 36.0;
-const RECENT: f32 = 60.0;
-const HEAD: f32 = 34.0;
-const COLS: usize = 6;
+/// The field, and the last row.
+const LOOK: f32 = 48.0;
+const FOOT: f32 = 40.0;
 const TILE: f32 = 92.0;
+const COLUMN: f32 = 604.0 / 6.0;
+pub const ICON_SIZE: f32 = 40.0;
+pub const FOLDER_RADIUS: f32 = 11.5;
+const HEADER: f32 = 30.0;
+const FOLDER_COLS: usize = 4;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
+/// What stands above the recent files and all apps.
+const HEADING: f32 = 34.0;
+const FILE: f32 = 48.0;
+/// All apps as a list: a letter, and an app or a folder.
+const LETTER: f32 = 30.0;
+const APP: f32 = 42.0;
+const AZ: &str = "A–Z";
 
-/// What is pinned in Start: the user's choice, or else the taskbar's pins.
-pub fn pinned(st: &State) -> Vec<String> {
-    match &st.cfg.bar.start_pins {
-        Some(p) => p.clone(),
-        None => st.pins().to_vec(),
+/// How many apps are next to each other, how many rows of pins there are before one has to scroll, and how many of all apps.
+fn shape(st: &State) -> (usize, usize, f32) {
+    match st.cfg.search.start_size {
+        StartSize::Small => (5, 2, 1.4),
+        StartSize::Normal => (6, 3, 2.4),
+        StartSize::Large => (8, 4, 3.4),
     }
+}
+/// How many pins are next to each other, in Start itself and in a folder.
+pub fn cols(st: &State, folder: bool) -> usize {
+    if folder {
+        FOLDER_COLS
+    } else {
+        shape(st).0
+    }
+}
+/// The apps listed below the pins, or in their place while some of them are being chosen.
+fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
+    let (s, there) = (&st.cfg.search, st.start == Shows::Choose || st.cfg.search.all_apps);
+    st.apps.iter().filter(|a| there && !s.hidden.contains(&a.id)).collect()
+}
+/// Whether they stand next to each other. To choose some of them they always do.
+fn side_by_side(st: &State) -> bool {
+    st.start == Shows::Choose || st.cfg.search.apps_as == AppsAs::Grid
+}
+/// The same as a list.
+fn rows(st: &State) -> Vec<Row> {
+    let apps: Vec<(&str, &str)> = listed(st).iter().map(|a| (a.name.as_str(), if st.cfg.search.folders { a.folder.as_str() } else { "" })).collect();
+    applist::rows(&apps, &st.open_folders)
+}
+fn row_height(r: &Row) -> f32 {
+    if matches!(r, Row::Letter(_)) {
+        LETTER
+    } else {
+        APP
+    }
+}
+/// The letters all apps begin with, and how far down each of them is.
+pub fn letters(st: &State) -> Vec<(char, f32)> {
+    let mut y = above_apps(st) + HEADING;
+    if side_by_side(st) {
+        return applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect();
+    }
+    let mut out = vec![];
+    for r in rows(st) {
+        if let Row::Letter(l) = r {
+            out.push((l, y));
+        }
+        y += row_height(&r);
+    }
+    out
 }
 fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
-/// Start comes out of the apps, and they stay where they are: at its foot, or above it when the bar is up there. When panels
-/// float it is on its own.
+/// Start comes out of the apps, and they stay where they are: at its foot, or above it when the bar is up there. Where it
+/// floats it is on its own.
 fn apart(st: &State, mut a: Rect) -> (Rect, Option<Rect>) {
-    if st.cfg.bar.floating_panels {
+    if floats(st, &What::Start) {
         return (a, None);
     }
     let row = if st.edge() == Edge::Bottom { a.cut_bottom(bar::H) } else { a.cut_top(bar::H) };
     (a, Some(row))
 }
 
+/// Of the pins with their heading, up to that many rows of them.
+fn pins_height(st: &State, most: usize) -> f32 {
+    if !st.cfg.search.pinned {
+        return 0.0;
+    }
+    let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
+    HEADER + count.div_ceil(cols(st, false)).min(most).max(1) as f32 * TILE
+}
+fn files_height(st: &State) -> f32 {
+    match recent(st) {
+        0 => 0.0,
+        n => HEADING + n.div_ceil(2) as f32 * FILE,
+    }
+}
+/// What the list of all apps has above it.
+fn above_apps(st: &State) -> f32 {
+    if st.start == Shows::Choose {
+        0.0
+    } else {
+        pins_height(st, usize::MAX) + files_height(st)
+    }
+}
+/// How long all of the list is.
+fn length(st: &State) -> f32 {
+    let apps = match listed(st).len() {
+        0 => 0.0,
+        n if side_by_side(st) => HEADING + n.div_ceil(cols(st, false)) as f32 * TILE,
+        _ => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
+    };
+    above_apps(st) + apps
+}
+/// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
+fn shown_height(st: &State) -> f32 {
+    let (_, pins, apps) = shape(st);
+    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let (w, h) = own_size(st, ctx);
-    if st.cfg.bar.floating_panels {
+    if floats(st, &What::Start) {
         return (w, h);
     }
     (w.max(bar::size(st, sh, ctx, Island::Apps).0), (h + bar::H).min(ctx.h - 24.0))
@@ -60,23 +151,21 @@ fn own_size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + LOOK + AIR + list + 12.0 + 20.0 + PAD);
+        return (800.0f32.min(ctx.w - 24.0), PAD + LOOK + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let list = match st.start {
-        // With many pins they scroll, and what was open lately comes after them.
-        Shows::Pins => length(st).min(3.0 * TILE + HEAD + 2.0 * RECENT),
-        // The last row is cut, so that it is clear there is more below.
-        _ => length(st).min(4.4 * TILE),
-    };
-    (640.0, (PAD + LOOK + AIR + list + AIR + FOOT + PAD - 4.0).min(ctx.h - 24.0))
+    rest(st, ctx)
 }
-/// How long all of the list is.
-fn length(st: &State) -> f32 {
-    let rows = |n: usize| n.div_ceil(COLS).max(1) as f32 * TILE;
-    match st.start {
-        Shows::Pins => rows(pinned(st).len()) + if recent(st) > 0 { HEAD + recent(st).div_ceil(2) as f32 * RECENT } else { 0.0 },
-        _ => rows(st.apps.len()),
-    }
+/// While nothing is looked for.
+fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
+    let w = 2.0 * PAD + shape(st).0 as f32 * COLUMN;
+    // In the middle of the screen it leaves the bar alone.
+    let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
+    (w.min(ctx.w - 24.0), (PAD + LOOK + 12.0 + shown_height(st) + 10.0 + FOOT + PAD).min(room))
+}
+/// Where it is in the middle of the screen. The field stays where it is when typing turns Start into search.
+pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
+    let (m, top) = (crate::layout::middle(ctx, s), crate::layout::middle(ctx, rest(st, ctx)).y);
+    rect(m.x, top.min(ctx.h - s.1 - 12.0).max(12.0), s.0, s.1)
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -85,163 +174,331 @@ pub fn draw(ui: &mut Ui) {
     inside(ui, a.inset(PAD, PAD));
     let Some(r) = row else { return };
     let y = if st.edge() == Edge::Bottom { r.y } else { r.bottom() - 1.0 };
-    ui.p.fill(rect(r.x + PAD, y, r.w - PAD * 2.0, 1.0), 0.5, c.line);
+    ui.p.fill(rect(r.x + PAD, y, r.w - PAD * 2.0, 1.0), 0.0, c.line);
     let w = bar::size(st, ui.p.shared(), ui.ctx, Island::Apps).0;
     bar::dock(ui, rect(r.x + (r.w - w) * resting(st, Island::Apps), r.y, w, r.h));
 }
 fn inside(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
-    look(ui, a.cut_top(LOOK));
-    a.cut_top(AIR);
+    ui.field(a.cut_top(LOOK), Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
     }
-    let foot = rect(a.x, a.bottom() - FOOT + 4.0, a.w, FOOT);
-    a.cut_bottom(FOOT - 4.0 + AIR);
+    let foot = a.cut_bottom(FOOT);
+    a.cut_bottom(10.0);
     ui.out.body = Some((a, length(st)));
     ends(ui, foot);
 }
-/// Where one writes: no more than a line across the glass, which lights up as soon as there is something in it.
-fn look(ui: &mut Ui, r: Rect) {
+/// The last row: who is signed in, and on the right what is about the computer.
+fn ends(ui: &mut Ui, mut foot: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let label = tr("Find an app, a file or a word on the web");
-    let s = ui.spot(r, label, SOFT, Act::Field(Field::Search));
-    (s.role, s.glow) = (Role::Field, None);
-    let mut a = r.inset(6.0, 0.0);
-    a.cut_bottom(4.0);
-    ui.p.icon(g::SEARCH, a.cut_left(22.0), 17.0, c.text);
-    a.cut_left(12.0);
-    let key = a.cut_right(ui.p.measure("Esc", 12.0, 600).ceil() + 16.0).center(ui.p.measure("Esc", 12.0, 600).ceil() + 16.0, 24.0);
-    ui.p.fill(key, 8.0, c.track);
-    ui.center("Esc", key, 12.0, 600, c.dim);
-    ui.spot(key, tr("Close"), 8.0, Act::Close);
-    a.cut_right(12.0);
-    ui.edit(a, Field::Search, label, 18.0);
-    let lit = ui.turns("line", searching(st));
-    ui.p.fill(rect(r.x, r.bottom() - 1.0, r.w, 1.0), 0.5, c.line.mix(c.faint, lit));
-}
-/// The last row: what the list shows on the left, and on the right what is about the computer.
-fn ends(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    // Restarting and shutting down are behind a menu, so that no single click does that.
-    let computer = [
-        (g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
-        (g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
-        (g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
-        (g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Off))),
-    ];
-    for (glyph, label, act) in computer.into_iter().rev() {
-        let r = a.cut_right(FOOT);
-        ui.p.icon(glyph, r, 16.0, c.text);
-        ui.spot(r, label, FOOT / 2.0, act).tip = Some(label.into());
-        a.cut_right(4.0);
-    }
-    a.cut_right(8.0);
     if st.start == Shows::Choose {
-        let done = a.cut_left(ui.p.measure(tr("Done"), 13.0, 600).ceil() + 36.0);
-        ui.button(done.inset(0.0, 1.0), None, tr("Done"), Kind::Primary, Act::Start(Shows::Pins));
-        a.cut_left(12.0);
-        return ui.text(tr("Tick the apps you want here"), a, 13.0, 400, c.dim);
+        let done = foot.cut_left(ui.p.measure(tr("Done"), 13.0, 600).ceil() + 36.0);
+        ui.button(done.inset(0.0, 3.0), None, tr("Done"), Kind::Primary, Act::Start(Shows::Pins));
+        foot.cut_left(12.0);
+        return ui.text(tr("Tick the apps you want here"), foot, 13.0, 400, c.dim);
     }
-    let first = if st.start == Shows::All { (g::BACK, tr("Pinned apps"), Shows::Pins) } else { (g::APPS, tr("All apps"), Shows::All) };
-    for (glyph, label, to) in [first, (g::PIN, tr("Choose apps"), Shows::Choose)] {
-        let mut r = a.cut_left(ui.p.measure(label, 13.0, 600).ceil() + 46.0);
-        ui.spot(r, label, FOOT / 2.0, Act::Start(to));
-        r.cut_left(12.0);
-        ui.p.icon(glyph, r.cut_left(16.0), 14.0, c.dim);
-        r.cut_left(8.0);
-        ui.text(label, r, 13.0, 600, c.text);
-        a.cut_left(4.0);
+    // From the right. The first one behind a menu, so that no single click turns the computer off.
+    let mut buttons =
+        vec![(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))), (g::LOCK, tr("Lock"), Act::Session(Session::Lock)), (g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into()))];
+    if st.cfg.search.places {
+        // By the names Windows has for them, wherever they are.
+        buttons.extend(
+            [(g::PICTURE, tr("Pictures"), "shell:My Pictures"), (g::DOWNLOAD, tr("Downloads"), "shell:Downloads"), (g::FILE, tr("Documents"), "shell:Personal")]
+                .map(|(gl, l, at)| (gl, l, Act::Url(at.into()))),
+        );
+    }
+    let me = foot.cut_left((foot.w - FOOT * buttons.len() as f32).min(260.0));
+    let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
+    let name = Some(st.cfg.general.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&st.user);
+    match st.user_picture.as_ref().and_then(|p| st.icon(p)) {
+        Some(b) => portrait(ui.p, &b, pic),
+        None => {
+            ui.p.circle(pic.cx(), pic.cy(), 15.0, c.accent);
+            let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
+            ui.center(&initial, pic, 13.5, 600, c.on_accent);
+        }
+    }
+    ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
+    ui.spot(me.inset(-4.0, 1.0), tr("Account settings"), 16.0, Act::Url("ms-settings:yourinfo".into()));
+    for (gl, l, act) in buttons {
+        let b = foot.cut_right(FOOT);
+        ui.icon_button(b.center(36.0, 36.0), gl, l, act).tip = Some(l.into());
     }
 }
 fn recent(st: &State) -> usize {
     if st.cfg.search.recent {
-        st.recent.len().min(4)
+        st.recent.len().min(6)
     } else {
         0
     }
 }
 
-/// `chosen`: apps are being chosen, and whether this one is.
-fn tile(ui: &mut Ui, r: Rect, id: &str, chosen: Option<bool>) {
-    let name = ui.st.app_name(id);
-    let q = r.inset(4.0, 3.0);
-    let act = chosen.map_or_else(|| Act::Launch(id.into()), |on| Act::StartPin(id.into(), !on));
-    let words = rect(q.x + 1.0, q.bottom() - 28.0, q.w - 2.0, 20.0);
-    let cut = ui.p.measure(&name, 12.0, 600) > words.w;
-    let s = ui.spot(q, &name, 16.0, act);
-    s.alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
-    s.tip = cut.then(|| name.clone());
-    if let Some(on) = chosen {
-        s.role = Role::Toggle(on);
+fn app_icon(ui: &Ui, r: Rect, id: &str) {
+    ui.picture(&IconRef::App(id.into()), r);
+}
+
+/// Centre incomplete rows and let a single row use slightly larger icons.
+fn miniature(r: Rect, count: usize, i: usize) -> Rect {
+    let size = if count <= 2 { 16.0 } else { 14.0 };
+    let x = match (count, i) {
+        (1, _) | (3, 2) => 0.0,
+        (_, 0 | 2) => -8.0,
+        _ => 8.0,
+    };
+    let y = if count <= 2 {
+        0.0
+    } else if i < 2 {
+        -8.0
+    } else {
+        8.0
+    };
+    r.center(size, size).offset(x, y)
+}
+
+/// A small plate of glass with the first apps of the folder on it.
+fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str> + Clone) {
+    if !ui.p.sees(r.inset(-4.0, -4.0)) {
+        return;
     }
-    let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
-    ui.picture(&IconRef::App(key.into()), rect(q.cx() - 21.0, q.y + 10.0, 42.0, 42.0));
-    ui.center(&name, words, 12.0, 600, ui.c.text);
-    if let Some(on) = chosen {
-        ui.tick(id, rect(q.right() - 28.0, q.y + 6.0, 20.0, 20.0), on);
+    if ui.c.edge.is_some() {
+        ui.plate(r, FOLDER_RADIUS, ui.c.card);
+    } else {
+        let [top, bottom, rim] = if ui.c.dark { [0.33, 0.18, 0.26] } else { [0.90, 0.46, 0.84] }.map(|a| Color::WHITE.alpha(a));
+        ui.p.fill_gradient(r, FOLDER_RADIUS, &[(0.0, top), (1.0, bottom)], false);
+        // On light glass white alone would not be seen, and nothing here throws a shadow.
+        ui.p.stroke(r, FOLDER_RADIUS, 0.9, if ui.c.dark { rim } else { ui.c.line });
+    }
+    let preview = apps.take(4);
+    let count = preview.clone().count();
+    for (i, id) in preview.enumerate() {
+        app_icon(ui, miniature(r, count, i), id);
+    }
+}
+
+pub fn drag_icon(ui: &Ui, tile: &Tile) {
+    let r = ui.p.area().center(ICON_SIZE, ICON_SIZE);
+    match tile {
+        Tile::App(id) => app_icon(ui, r, id),
+        Tile::Folder(id) => {
+            if let Some(f) = ui.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) {
+                folder_icon(ui, r, f.apps.iter().map(String::as_str));
+            }
+        }
+    }
+}
+
+pub fn folder_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let count = st.start_folder().map_or(0, |f| f.apps.len());
+    let rows = count.div_ceil(FOLDER_COLS).clamp(1, 3);
+    let height = 80.0 + TILE * rows as f32;
+    (436.0, height.min(own_size(st, ctx).1 - 32.0))
+}
+
+pub fn folder(ui: &mut Ui) {
+    let Some(f) = ui.st.start_folder() else { return };
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let header = a.cut_top(38.0);
+    if ui.st.field == Some(Field::FolderName) {
+        ui.field(header.inset(24.0, 0.0), Field::FolderName, tr("Folder name"), None, 16.0);
+    } else {
+        let width = (ui.p.measure(&f.name, 16.0, 600) + 32.0).max(72.0).min(header.w);
+        let title = header.center(width, header.h);
+        let s = ui.spot(title, &f.name, 12.0, Act::EditFolder(f.id));
+        s.tip = Some(tr("Rename").into());
+        ui.center(&f.name, title.inset(8.0, 0.0), 16.0, 600, ui.c.text);
+    }
+    a.cut_top(6.0);
+    ui.out.body = Some((a, TILE * f.apps.len().div_ceil(FOLDER_COLS).max(1) as f32));
+}
+
+pub fn folder_body(ui: &mut Ui) {
+    let Some(f) = ui.st.start_folder() else { return };
+    let mut a = ui.p.area();
+    grid(ui, &mut a, Some(f.id));
+}
+
+/// The icon inside the shortcut's clickable area, also the origin of a folder opening.
+pub fn tile_icon(spot: Rect) -> Rect {
+    rect(spot.cx() - ICON_SIZE / 2.0, spot.y + 12.0, ICON_SIZE, ICON_SIZE)
+}
+
+/// Where the name of a tile is.
+fn tile_words(r: Rect) -> Rect {
+    rect(r.x + 5.0, r.bottom() - 31.0, r.w - 10.0, 20.0)
+}
+fn tile_name(ui: &Ui, r: Rect, name: &str) {
+    ui.center(name, tile_words(r), 12.0, 400, ui.c.text);
+}
+/// All of it, where the tile has no room for that.
+fn tile_tip(ui: &Ui, r: Rect, name: &str) -> Option<String> {
+    (ui.p.measure(name, 12.0, 400) > tile_words(r).w).then(|| name.into())
+}
+
+/// Draw both the static tiles and their individual layers during a drag.
+pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
+    let q = r.inset(4.0, 3.0);
+    let icon = tile_icon(q);
+    let pins = ui.st.cfg.bar.start_pins.as_ref();
+    match (tile, group) {
+        (Tile::App(id), None) => {
+            app_icon(ui, icon, id);
+            tile_name(ui, r, &ui.st.app_name(id));
+        }
+        (Tile::App(id), Some(held)) => {
+            folder_icon(ui, icon, [id.as_str(), held].into_iter());
+            let base = tr("New folder");
+            let name = pins.map_or_else(|| base.to_owned(), |p| p.folder_name(base));
+            tile_name(ui, r, &name);
+        }
+        (Tile::Folder(id), _) => {
+            let Some(f) = pins.and_then(|p| p.folder(*id)) else { return };
+            folder_icon(ui, icon, f.apps.iter().map(String::as_str).chain(group));
+            tile_name(ui, r, &f.name);
+        }
+    }
+    if group.is_some() {
+        ui.p.stroke(q.inset(1.0, 1.0), 15.0, 2.0, ui.c.accent);
+    }
+}
+
+fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
+    let st = ui.st;
+    let cols = cols(st, folder.is_some());
+    let drag = st.pin_drag.as_ref().filter(|d| d.folder == folder);
+    let tiles = st.start_pins().tiles(folder).unwrap_or_default();
+    if tiles.is_empty() && folder.is_none() {
+        ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, ui.c.faint);
+    }
+    for row in tiles.chunks(cols) {
+        for (i, r) in a.cut_top(TILE).columns(cols, 0.0).into_iter().enumerate() {
+            ui.out.pin_cells.push(r);
+            let Some(tile) = row.get(i) else { continue };
+            if drag.is_some() {
+                continue;
+            }
+            let q = r.inset(4.0, 3.0);
+            let act = Act::StartTile(tile.clone());
+            match tile {
+                Tile::App(id) => {
+                    let name = st.app_name(id);
+                    let tip = tile_tip(ui, r, &name);
+                    let s = ui.spot(q, &name, 16.0, act);
+                    (s.alt, s.tip) = (Act::Open(What::Menu(Menu::StartApp(id.clone()))), tip);
+                }
+                Tile::Folder(id) => {
+                    let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
+                    let s = ui.spot(q, &f.name, 16.0, act);
+                    s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
+                    s.detail = tr("Folder").into();
+                    s.tip = Some(f.name.clone());
+                }
+            }
+            paint_tile(ui, r, tile, None);
+        }
+    }
+    if let Some(d) = drag {
+        if let Some(r) = ui.out.pin_cells.get(d.gap).filter(|_| d.target == Target::Insert) {
+            ui.chosen(r.inset(5.0, 4.0), 16.0, 0.13);
+        }
     }
 }
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    let pins = pinned(st);
-    if st.start != Shows::Pins {
-        for row in st.apps.chunks(COLS) {
-            for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-                tile(ui, r, &app.id, (st.start == Shows::Choose).then(|| pins.contains(&app.id)));
+    if st.start == Shows::Pins {
+        if st.cfg.search.pinned {
+            let mut top = a.cut_top(HEADER).inset(6.0, 0.0);
+            let b = top.cut_right(28.0).center(28.0, 28.0);
+            ui.icon_button(b, g::PIN, tr("Choose apps"), Act::Start(Shows::Choose));
+            ui.text(tr("Pinned"), top, 13.0, 600, c.dim);
+            grid(ui, &mut a, None);
+        }
+        files(ui, &mut a);
+    }
+    // The list takes a moment after the start.
+    let all = listed(st);
+    if all.is_empty() {
+        return;
+    }
+    let mut top = a.cut_top(HEADING).inset(6.0, 0.0);
+    let w = ui.p.measure(AZ, 12.0, 600) + 20.0;
+    let az = top.cut_right(w).center(w, 24.0);
+    ui.spot(az, tr("Go to a letter"), 9.0, Act::Open(What::Menu(Menu::Letters))).tip = Some(tr("Go to a letter").into());
+    ui.center(AZ, az, 12.0, 600, c.dim);
+    ui.text(tr("All apps"), top, 13.0, 600, c.dim);
+    if !side_by_side(st) {
+        return list(ui, a);
+    }
+    let (cols, pins) = (cols(st, false), st.start_pins());
+    for row in all.chunks(cols) {
+        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
+            let q = r.inset(4.0, 3.0);
+            // While apps are being chosen a click does that, and nothing is started.
+            let chosen = (st.start == Shows::Choose).then(|| pins.contains(&app.id));
+            let tip = tile_tip(ui, r, &app.name);
+            let s = ui.spot(q, &app.name, 16.0, chosen.map_or_else(|| Act::Launch(app.id.clone()), |on| Act::StartPin(app.id.clone(), !on)));
+            (s.alt, s.tip) = (Act::Open(What::Menu(Menu::StartApp(app.id.clone()))), tip);
+            if let Some(on) = chosen {
+                s.role = Role::Toggle(on);
             }
-        }
-        return;
-    }
-    if pins.is_empty() {
-        ui.text(tr("Nothing is pinned yet. “Choose apps” below changes that"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
-    }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id, None);
-        }
-    }
-    if recent(st) == 0 {
-        return;
-    }
-    ui.text(tr("Open lately"), a.cut_top(HEAD).inset(6.0, 0.0), 13.0, 600, c.dim);
-    for row in st.recent[..recent(st)].chunks(2) {
-        for ((name, path, at), r) in row.iter().zip(a.cut_top(RECENT).columns(2, 8.0)) {
-            let mut r = r.inset(0.0, 3.0);
-            ui.plate(r, ROW_CORNER, c.card);
-            let about = about(st, path, *at);
-            let s = ui.spot(r, name, ROW_CORNER, Act::Url(path.clone()));
-            s.alt = Act::Open(What::Menu(Menu::File(path.clone())));
-            s.detail = about.clone();
-            r.cut_left(13.0);
-            ui.picture(&IconRef::File(path.clone()), r.cut_left(30.0).center(28.0, 28.0));
-            r.cut_left(12.0);
-            r.cut_right(12.0);
-            ui.text(name, rect(r.x, r.cy() - 19.0, r.w, 20.0), 13.0, 600, c.text);
-            ui.text(&about, rect(r.x, r.cy() + 1.0, r.w, 17.0), 12.0, 400, c.dim);
+            app_icon(ui, tile_icon(q), &app.id);
+            tile_name(ui, r, &app.name);
+            if let Some(on) = chosen {
+                ui.tick(&app.id, rect(q.right() - 28.0, q.y + 6.0, 20.0, 20.0), on);
+            }
         }
     }
 }
-/// When a file was open, and the folder it is in.
-fn about(st: &State, path: &str, utc: i64) -> String {
-    let at = to_local(utc);
-    let (day, today) = (Date::of(at), st.today());
-    let when = if day >= today {
-        st.clock(minutes(at))
-    } else if day.add(1) == today {
-        tr("Yesterday").into()
-    } else if day.add(7) > today {
-        capital(weekday(day.weekday()))
-    } else {
-        capital(&day_month(day))
-    };
-    let folder = std::path::Path::new(path).parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
-    if folder.is_empty() {
-        when
-    } else {
-        format!("{when} · {folder}")
+
+fn list(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let all = listed(st);
+    for row in rows(st) {
+        let r = a.cut_top(row_height(&row)).inset(2.0, 1.0);
+        let (pic, text) = (rect(r.x + 10.0, r.cy() - 13.0, 26.0, 26.0), rect(r.x + 48.0, r.y, r.w - 60.0, r.h));
+        match row {
+            Row::Letter(l) => {
+                ui.spot(rect(r.x + 6.0, r.y, 36.0, r.h), &l.to_string(), 9.0, Act::Open(What::Menu(Menu::Letters))).detail = tr("Go to a letter").into();
+                ui.text(&l.to_string(), r.inset(18.0, 0.0), 12.5, 600, c.dim);
+            }
+            Row::Folder { name, count, open } => {
+                ui.spot(r, &name, 12.0, Act::AppFolder(name.clone())).role = Role::Toggle(open);
+                ui.p.icon(g::FOLDER, pic, 20.0, c.accent);
+                ui.p.icon(if open { g::UP } else { g::DOWN }, rect(r.right() - 34.0, r.y, 24.0, r.h), 11.0, c.dim);
+                ui.right(&count.to_string(), rect(r.right() - 84.0, r.y, 46.0, r.h), 12.0, 400, c.faint);
+                ui.text(&name, rect(text.x, r.y, text.w - 80.0, r.h), 13.0, 400, c.text);
+            }
+            Row::App { at, inside } => {
+                let app = all[at];
+                let by = if inside { 32.0 } else { 0.0 };
+                let r = rect(r.x + by, r.y, r.w - by, r.h);
+                ui.spot(r, &app.name, 12.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                app_icon(ui, pic.offset(by, 0.0), &app.id);
+                ui.text(&app.name, rect(text.x + by, r.y, text.w - by, r.h), 13.0, 400, c.text);
+            }
+        }
+    }
+}
+
+/// What was open lately, two next to each other.
+fn files(ui: &mut Ui, a: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    if recent(st) == 0 {
+        return;
+    }
+    ui.text(tr("Recent"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
+    for row in st.recent[..recent(st)].chunks(2) {
+        for ((name, path, _), mut r) in row.iter().zip(a.cut_top(FILE).columns(2, 6.0)) {
+            r = r.inset(2.0, 2.0);
+            ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+            r.cut_left(8.0);
+            ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
+            r.cut_left(10.0);
+            ui.text(name, r, 12.5, 400, c.text);
+        }
     }
 }
 
@@ -250,7 +507,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let foot = a.cut_bottom(20.0);
     let verb = st.results.get(st.selected).map_or(tr("Open"), |h| verb(&h.act));
     let (some, admin) = (!st.results.is_empty(), st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_)))));
-    ui.keys(foot, &[(some, tr("Enter"), verb), (admin, &format!("Ctrl + {}", tr("Enter")), tr("As administrator")), (st.results.len() > 1, "↑ ↓", tr("Choose"))]);
+    ui.keys(foot, &[(some, tr("Enter"), verb), (admin, &format!("Ctrl + {}", tr("Enter")), tr("As administrator")), (st.results.len() > 1, "↑ ↓", tr("Choose")), (true, "Esc", tr("Close"))]);
     a.cut_bottom(12.0);
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);
@@ -265,9 +522,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {
-            ui.out.plate = Some((q, ROW_CORNER));
+            ui.out.ring = Some((q, 13.0));
         }
-        let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), ROW_CORNER, Act::Result(i));
+        let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
         s.role = Role::Radio(i == st.selected);
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
@@ -277,14 +534,14 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let mut r = q.inset(10.0, 0.0);
         ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
-        let w = ui.p.measure(h.kind, 12.0, 400) + 4.0;
-        ui.right(h.kind, r.cut_right(w), 12.0, 400, c.faint);
+        let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
+        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
         r.cut_right(8.0);
         if h.sub.is_empty() {
-            ui.text(&h.title, r, 14.0, 600, c.text);
+            ui.text(&h.title, r, 13.5, 600, c.text);
         } else {
-            ui.text(&h.title, rect(r.x, r.y + 5.0, r.w, 20.0), 14.0, 600, c.text);
-            ui.text(&h.sub, rect(r.x, r.y + 24.0, r.w, 17.0), 12.0, 400, c.dim);
+            ui.text(&h.title, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
+            ui.text(&h.sub, rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
         }
     }
     let Some(h) = st.results.get(st.selected) else { return };
@@ -308,7 +565,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         side.cut_top(2.0);
         let mut r = side.cut_top(32.0);
         let bad = *gl == g::DELETE;
-        ui.spot(r, l, ROW_CORNER, act.clone());
+        ui.spot(r, l, 10.0, act.clone());
         r.cut_left(10.0);
         ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);
@@ -319,17 +576,87 @@ fn results(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::tests::{screen, state, Easel};
     #[test]
-    fn files_say_when_they_were_open_and_where_they_are() {
-        let mut st = State::new(Default::default(), Default::default());
-        // What was open is counted in UTC, and the clock here need not be.
-        let utc = smooth_platform::util::now();
-        st.now = to_local(utc);
-        let day = 86400;
-        let said = |days: i64, path: &str| about(&st, path, utc - days * day);
-        assert_eq!(said(0, r"C:\Users\Ada\Documents\list.txt"), format!("{} · Documents", st.clock(minutes(st.now))));
-        assert_eq!(said(1, r"C:\Users\Ada\Desktop\list.txt"), "Yesterday · Desktop");
-        assert_eq!(said(3, r"C:\list.txt"), capital(weekday(st.today().add(-3).weekday())));
-        assert_eq!(said(40, r"D:\a\b.txt"), format!("{} · a", capital(&day_month(st.today().add(-40)))));
+    fn start_in_the_middle_keeps_its_field_in_place_and_off_the_bar() {
+        let mut st = state();
+        st.cfg.search.start_at = StartAt::Middle;
+        st.taskbar_pins = (0..20).map(|i| i.to_string()).collect();
+        for size in [StartSize::Small, StartSize::Normal, StartSize::Large] {
+            st.cfg.search.start_size = size;
+            for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (960.0, 540.0)] {
+                let ctx = Ctx { w, h, ..Default::default() };
+                st.drafts.clear();
+                let start = middle(&st, ctx, own_size(&st, ctx));
+                st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("notes"));
+                let search = middle(&st, ctx, own_size(&st, ctx));
+                assert!(start.x >= 0.0 && start.right() <= w && start.bottom() <= h - 60.0, "{start:?} on {w}x{h}");
+                assert!(search.bottom() <= h && search.y <= start.y, "{search:?} on {w}x{h}");
+                assert!(h < 600.0 || search.y == start.y);
+            }
+        }
+    }
+    fn lettered() -> State {
+        let mut st = state();
+        st.apps = ["Alpha", "Beta", "Bravo", "Calc", "Delta", "Echo", "Fax", "Golf"].map(|n| smooth_platform::apps::App { id: n.into(), name: n.into(), ..Default::default() }).into();
+        st
+    }
+    #[test]
+    fn a_letter_leads_to_where_its_apps_are() {
+        let mut st = lettered();
+        // They are below the pins, or have the list for themselves.
+        for start in [Shows::Pins, Shows::Choose] {
+            (st.start, st.cfg.search.apps_as, st.cfg.search.hidden) = (start, AppsAs::Grid, vec![]);
+            let top = if start == Shows::Pins { pins_height(&st, usize::MAX) } else { 0.0 } + HEADING;
+            assert_eq!(letters(&st).iter().find(|l| l.0 == 'G'), Some(&('G', top + TILE)));
+            st.cfg.search.hidden = vec!["Alpha".into()];
+            assert_eq!(letters(&st)[0], ('B', top));
+        }
+        (st.start, st.cfg.search.apps_as, st.cfg.search.hidden) = (Shows::Pins, AppsAs::List, vec![]);
+        let top = pins_height(&st, usize::MAX) + HEADING;
+        assert_eq!(letters(&st)[1], ('B', top + LETTER + APP));
+        assert_eq!(length(&st), top + 7.0 * LETTER + 8.0 * APP);
+        st.cfg.search.hidden = vec!["Alpha".into()];
+        assert_eq!(letters(&st)[0], ('B', top));
+        (st.cfg.search.pinned, st.cfg.search.all_apps) = (false, false);
+        assert_eq!(length(&st), 0.0);
+        // Without the list some can still be chosen.
+        st.start = Shows::Choose;
+        assert_eq!(length(&st), HEADING + 2.0 * TILE);
+    }
+    #[test]
+    fn the_last_row_has_room_for_all_its_buttons() {
+        let easel = Easel::new();
+        let (mut st, ctx) = (lettered(), screen(1080.0));
+        st.cfg.search.places = true;
+        for (size, start) in [(StartSize::Small, Shows::Pins), (StartSize::Large, Shows::Pins), (StartSize::Small, Shows::Choose)] {
+            (st.cfg.search.start_size, st.start) = (size, start);
+            let (w, h) = own_size(&st, ctx);
+            let out = easel.draw(&st, ctx, (w, h), |ui| inside(ui, ui.p.area().inset(PAD, PAD)));
+            let foot: Vec<Rect> = out.spots.iter().map(|s| s.r).filter(|r| r.y > h - PAD - FOOT).collect();
+            assert_eq!(foot.len(), if start == Shows::Pins { 7 } else { 1 }, "{size:?} {start:?}: {foot:?}");
+            for (i, a) in foot.iter().enumerate() {
+                assert!(a.x >= PAD - 4.0 && a.right() <= w - PAD + 0.1, "{size:?} {start:?}: {a:?}");
+                assert!(foot[..i].iter().all(|b| a.x >= b.right() - 4.0 || a.right() - 4.0 <= b.x), "{size:?} {start:?}: {foot:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn folder_previews_centre_each_row_inside_the_tile() {
+        let r = rect(31.5, 72.0, ICON_SIZE, ICON_SIZE);
+        for count in 1..=4 {
+            let icons: Vec<_> = (0..count).map(|i| miniature(r, count, i)).collect();
+            for row in icons.chunks(2) {
+                assert_eq!((row[0].x + row.last().unwrap().right()) / 2.0, r.cx());
+                if row.len() == 2 {
+                    assert!(row[0].right() <= row[1].x);
+                }
+            }
+            assert_eq!((icons[0].y + icons.last().unwrap().bottom()) / 2.0, r.cy());
+            if count > 2 {
+                assert!(icons[0].bottom() < icons[2].y);
+            }
+        }
     }
 }

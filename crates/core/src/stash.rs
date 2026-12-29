@@ -1,9 +1,12 @@
 //! What was copied, newest first: texts, files, pictures, codes from messages.
 use crate::color::Color;
 use crate::i18n::tr;
-use crate::search::fold;
+use crate::search::plain;
+use crate::secrets::looks_secret;
 use serde::{Deserialize, Serialize, Serializer};
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The clipboard can report the same capture more than once. Use the stash's
 /// content identity, never a global cooldown that would swallow different shots.
@@ -50,7 +53,9 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StashItem {
     pub id: u64,
+    #[serde(default)]
     pub at: i64,
+    #[serde(default)]
     pub pinned: bool,
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,7 +94,8 @@ impl StashItem {
     pub fn link(&self) -> Option<&str> {
         let StashKind::Text(t) = &self.kind else { return None };
         let t = t.trim();
-        ((t.starts_with("https://") || t.starts_with("http://")) && t.len() > 10 && !t.contains(char::is_whitespace)).then_some(t)
+        let web = ["https://", "http://"].iter().any(|s| t.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
+        (web && t.len() > 10 && !t.contains(char::is_whitespace)).then_some(t)
     }
     /// The colour, when the text is `#rrggbb` and nothing else.
     pub fn color(&self) -> Option<Color> {
@@ -104,6 +110,7 @@ impl StashItem {
     /// The line in the picture for which a search has found it, from a little before the first of the words on.
     pub fn found(&self, query: &str) -> Option<String> {
         const BEFORE: usize = 24;
+        use crate::search::fold;
         let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(fold).collect()).collect();
         let at = |l: &[char], w: &[char]| l.windows(w.len()).position(|x| x == w);
         let mut best: Option<(usize, usize, &str)> = None;
@@ -161,7 +168,10 @@ impl StashItem {
         if self.link().is_some() {
             t += "\nlink";
         }
-        t.chars().map(fold).collect()
+        if self.color().is_some() {
+            t += &format!("\ncolor\n{}", tr("Colours"));
+        }
+        plain(&t)
     }
     fn weight(&self) -> u64 {
         match &self.kind {
@@ -179,16 +189,32 @@ impl StashItem {
     }
 }
 
-/// Does this text open a door? A password made for one program, as Google, Yahoo and Apple make them: four times four letters. A
-/// private key, or the key of a service. Those are copied once, to be pasted somewhere, and should not lie about afterwards.
-pub fn secret(text: &str) -> bool {
-    const KEYS: [&str; 15] = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "xoxb-", "xoxp-", "AKIA", "AIza", "npm_", "pypi-", "hf_"];
-    let t = text.trim();
-    let mut parts = t.split([' ', '\u{a0}', '-']);
-    let four = || parts.next().is_some_and(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_lowercase()));
-    std::iter::repeat_with(four).take(4).all(|x| x) && t.chars().count() == 19
-        || t.starts_with("-----BEGIN ") && t.contains("PRIVATE KEY")
-        || t.len() >= 20 && !t.contains(char::is_whitespace) && KEYS.iter().any(|k| t.starts_with(k))
+/// How long a picture that is on no list stays. The list may have been lost, and somebody may bring it back.
+const STRAY: Duration = Duration::from_secs(30 * 86400);
+
+/// The names in the paths of a list, to compare folders with. Not whole paths: everything may have been moved.
+pub fn names(items: &[StashItem]) -> HashSet<String> {
+    let paths = items.iter().flat_map(|i| match &i.kind {
+        StashKind::Image(p) => std::slice::from_ref(p),
+        StashKind::Files(f) => f,
+        _ => &[],
+    });
+    paths.flat_map(|p| p.split(['\\', '/'])).map(str::to_lowercase).collect()
+}
+/// Pictures in the stash folder `dir` that are on no list, each a file or the folder it has for itself.
+/// `lost` is where a list goes that could not be read.
+pub fn strays(dir: &Path, names: &HashSet<String>, lost: &Path, now: SystemTime) -> Vec<PathBuf> {
+    let old = |p: &Path| p.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d > STRAY);
+    if lost.exists() && !old(lost) {
+        return vec![];
+    }
+    let ours = |name: &str| {
+        let sum = name.strip_suffix(".png").unwrap_or(name);
+        sum.len() == 16 && sum.bytes().all(|b| b.is_ascii_hexdigit()) && !names.contains(name)
+    };
+    // Not through a link: what is behind it lies elsewhere.
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()));
+    all.filter(|e| ours(&e.file_name().to_string_lossy().to_lowercase())).map(|e| e.path()).filter(|p| old(p)).collect()
 }
 
 /// Is this file a picture, by its name?
@@ -201,8 +227,9 @@ pub fn is_picture(path: &str) -> bool {
 /// through helpers; for those `keys` counts, the seconds since the keys for a screenshot were pressed.
 pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     let p = program.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
-    let p = p.strip_suffix(".exe").unwrap_or(&p);
-    const TAKERS: [&str; 16] = [
+    // `snow_shot` in one version, `snowshot` in another.
+    let p = p.strip_suffix(".exe").unwrap_or(&p).replace(['-', '_', ' '], "");
+    const TAKERS: [&str; 18] = [
         "snippingtool",
         "screenclippinghost",
         "screensketch",
@@ -214,6 +241,8 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
         "snagit",
         "snipaste",
         "pixpin",
+        "snowshot",
+        "sniplite",
         "ksnip",
         "gyazo",
         "monosnap",
@@ -221,14 +250,18 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
         "winsnap",
     ];
     const HELPERS: [&str; 7] = ["", "explorer", "csrss", "svchost", "dllhost", "shellexperiencehost", "applicationframehost"];
-    TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
+    TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p.as_str()) && keys.is_some_and(|s| s <= 60)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
     pub items: Vec<StashItem>,
+    #[serde(default)]
     next: u64,
+    /// How many texts and files are kept, if not `OTHERS`. Takes effect with the next `push` or `tidy`.
+    #[serde(skip)]
+    pub most: Option<usize>,
 }
 
 /// Login codes are never written down, unless somebody pinned one.
@@ -237,22 +270,24 @@ fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> 
 }
 
 impl Stash {
-    /// How many are kept, not counting pinned ones: pictures, and everything else.
-    pub const PICTURES: usize = 60;
+    /// How many are kept unless something else is wanted, not counting pinned ones: pictures, and everything else.
+    pub const PICTURES: usize = Self::pictures(Self::OTHERS);
     pub const OTHERS: usize = 150;
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;
 
-    /// The same thing copied again moves up, and a password is not kept at all. Returns image files that fell out.
+    /// How many pictures go with that many texts and files. They are larger, and fewer are needed.
+    pub const fn pictures(others: usize) -> usize {
+        others * 2 / 5
+    }
+    /// The same thing copied again moves up. Returns image files that fell out.
     pub fn push(&mut self, kind: StashKind, at: i64, picture: Option<Picture>) -> Vec<String> {
-        if matches!(&kind, StashKind::Text(t) if secret(t)) {
-            return vec![];
-        }
         let mut new = match self.items.iter().position(|x| x.kind == kind) {
             Some(i) => self.items.remove(i),
             None => {
-                self.next += 1;
+                // The number may be missing in the file, and two things must not have the same.
+                self.next = self.items.iter().map(|i| i.id).fold(self.next, u64::max) + 1;
                 StashItem { id: self.next, at, pinned: false, kind, picture: None, written: None }
             }
         };
@@ -266,7 +301,8 @@ impl Stash {
     }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
-        let (most, bytes) = if image { (Self::PICTURES, Self::PICTURE_BYTES) } else { (Self::OTHERS, Self::TEXT_BYTES) };
+        let most = self.most.unwrap_or(Self::OTHERS);
+        let (most, bytes) = if image { (Self::pictures(most), Self::PICTURE_BYTES) } else { (most, Self::TEXT_BYTES) };
         let mut gone = vec![];
         loop {
             let of: Vec<usize> = (0..self.items.len()).filter(|&i| !self.items[i].pinned && self.items[i].is_image() == image).collect();
@@ -285,10 +321,22 @@ impl Stash {
         self.items = keep;
         images(&gone)
     }
-    /// Older versions wrote login codes and passwords down. True if there were any.
-    pub fn forget_secrets(&mut self) -> bool {
+    /// Let go of what is too much, or older than that many days (0: any age), but not of what is pinned.
+    /// `None` if there was nothing of the kind; otherwise its image files.
+    pub fn tidy(&mut self, now: i64, days: u32) -> Option<Vec<String>> {
+        let before = now - i64::from(days) * 86_400;
+        // Things from versions that did not write the time down count as new.
+        let old = |i: &StashItem| days > 0 && !i.pinned && i.at > 0 && i.at < before;
         let n = self.items.len();
-        self.items.retain(|i| i.pinned || !i.passing() && !matches!(&i.kind, StashKind::Text(t) if secret(t)));
+        let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(old);
+        self.items = keep;
+        let gone = [images(&gone), self.trim(false), self.trim(true)].concat();
+        (self.items.len() < n).then_some(gone)
+    }
+    /// Older versions wrote login codes down, and passwords. `keys`: those are not to be there either. True if there were any.
+    pub fn forget_secrets(&mut self, keys: bool) -> bool {
+        let n = self.items.len();
+        self.items.retain(|i| i.pinned || !i.passing() && !matches!(&i.kind, StashKind::Text(t) if keys && looks_secret(t)));
         self.items.len() < n
     }
     /// This text turned out to be a password. True if it was there.
@@ -312,7 +360,7 @@ impl Stash {
     }
     /// What fits a query, pinned ones first, then the newest. Every word has to be in there somewhere.
     pub fn find(&self, query: &str, sort: Sort) -> Vec<u64> {
-        let words: Vec<String> = query.split_whitespace().map(|w| w.chars().map(fold).collect()).collect();
+        let words: Vec<String> = query.split_whitespace().map(plain).collect();
         let mut v: Vec<&StashItem> = self.items.iter().filter(|i| i.is(sort)).collect();
         if !words.is_empty() {
             v.retain(|i| {
@@ -338,6 +386,39 @@ fn images(v: &[StashItem]) -> Vec<String> {
 mod tests {
     use super::*;
     #[test]
+    fn a_picture_on_no_list_goes_after_a_while() {
+        let dir = std::env::temp_dir().join(format!("smooth-strays-{}", std::process::id()));
+        let (known, stray) = ("0123456789abcdef", "fedcba9876543210");
+        for f in [known, stray, "holiday"] {
+            std::fs::create_dir_all(dir.join(f)).unwrap();
+        }
+        for f in ["00000000000000aa.png", "notes.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut s = Stash::default();
+        // The folder has another name by now.
+        s.push(StashKind::Image(format!(r"D:\Old\stash\{}\Picture.png", known.to_uppercase())), 1, None);
+        let (names, lost) = (names(&s.items), dir.join("stash.bad"));
+        let gone = |days: u64| {
+            let mut v: Vec<_> = strays(&dir, &names, &lost, SystemTime::now() + Duration::from_secs(days * 86400)).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert!(gone(29).is_empty());
+        assert_eq!(gone(31), ["00000000000000aa.png", stray]);
+        // The list was lost only now, whatever the age of the pictures.
+        std::fs::File::create(&lost).unwrap().set_modified(SystemTime::now() + Duration::from_secs(20 * 86400)).unwrap();
+        assert!(gone(31).is_empty());
+        assert_eq!(gone(51).len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn a_number_is_never_given_twice() {
+        let mut s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"kind":{"Text":"a"}}]}"#).unwrap();
+        s.push(StashKind::Text("b".into()), 1, None);
+        assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [8, 7]);
+    }
+    #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();
         let now = Instant::now();
@@ -362,32 +443,14 @@ mod tests {
     const SHOT: Picture = Picture { w: 8, h: 6, bytes: 900, shot: true };
 
     #[test]
-    fn a_password_is_not_kept() {
-        for t in ["abcd efgh ijkl mnop", " abcd\u{a0}efgh\u{a0}ijkl\u{a0}mnop\n", "abcd-efgh-ijkl-mnop", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz", "ghp_0123456789abcdefghij"] {
-            assert!(secret(t), "{t:?}");
-        }
-        for t in [
-            "",
-            "abcd efgh ijkl",
-            "abcd efgh ijkl mnop qrst",
-            "Abcd efgh ijkl mnop",
-            "abcd  efgh ijkl mnop",
-            "ab12 cd34 ef56 gh78",
-            "sk-short",
-            "task-list for the week of the move",
-            "ssh-ed25519 AAAAC3Nza",
-        ] {
-            assert!(!secret(t), "{t:?}");
-        }
+    fn a_password_does_not_stay() {
         let mut s = Stash::default();
         s.push(text("a note"), 1, None);
-        assert!(s.push(text("abcd efgh ijkl mnop"), 2, None).is_empty());
-        assert_eq!(s.items.len(), 1);
         // One from before goes, unless it was pinned on purpose.
         for (id, pinned) in [(7, false), (8, true)] {
             s.items.push(StashItem { id, at: 1, pinned, kind: text("abcd efgh ijkl mnop"), picture: None, written: None });
         }
-        assert!(s.forget_secrets() && !s.forget_secrets());
+        assert!(!s.forget_secrets(false) && s.forget_secrets(true) && !s.forget_secrets(true));
         assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 8]);
         // Typed into a field for passwords, it was one, whatever it looks like.
         s.push(text("correct horse\n"), 3, None);
@@ -419,6 +482,24 @@ mod tests {
         }
         let gone: Vec<_> = (0..Stash::PICTURES).flat_map(|i| s.push(image(i), 3, Some(SHOT))).collect();
         assert_eq!(gone, ["a.png"]);
+    }
+    #[test]
+    fn holds_as_many_as_are_wanted() {
+        let mut s = Stash::default();
+        for i in 0..Stash::OTHERS {
+            s.push(text(&format!("{i}")), 1, None);
+        }
+        (0..30).for_each(|i| drop(s.push(image(i), 1, Some(SHOT))));
+        s.items.last_mut().unwrap().pinned = true;
+        s.most = Some(50);
+        assert_eq!(s.tidy(1, 0).unwrap().len(), 10, "20 pictures go with 50 others");
+        assert_eq!((s.items.len(), s.items.last().unwrap().line()), (20 + 50 + 1, "0".into()), "what is pinned does not count");
+        s.push(text("new"), 2, None);
+        assert_eq!(s.items.len(), 71);
+        s.most = Some(500);
+        assert_eq!(s.tidy(1, 0), None);
+        (0..200).for_each(|i| drop(s.push(text(&format!("more {i}")), 3, None)));
+        assert_eq!(s.items.len(), 271);
     }
     #[test]
     fn big_pictures_make_room() {
@@ -454,6 +535,9 @@ mod tests {
         assert_eq!(s.find("picture", Sort::All), [4, 3, 2]);
         assert_eq!(s.find("plan", Sort::All), [5, 4]);
         assert_eq!(s.find("plan", Sort::Files), [4]);
+        s.push(text("#2f7cf6"), 6, None);
+        assert_eq!(s.find("colour", Sort::All), [6]);
+        s.remove(6);
         assert_eq!(s.find("", Sort::Pictures), [4, 3, 2]);
         assert_eq!(s.find("", Sort::Texts), [1, 5]);
         assert!(s.find("plan nothing", Sort::All).is_empty());
@@ -505,10 +589,31 @@ mod tests {
         assert!(is_picture(r"C:\a.b\c.PnG") && !is_picture(r"C:\a.png\c") && !is_picture("png"));
     }
     #[test]
+    fn copied_web_links_have_case_insensitive_schemes() {
+        let of = |t: &str| StashItem { id: 1, at: 0, pinned: false, kind: text(t), picture: None, written: None };
+        let urls = ["https://Example.com/Path?Q=A", "HTTPS://Example.com/Path?Q=A", "hTtP://Example.com/Path?Q=A"];
+        for url in urls {
+            assert_eq!(of(&format!(" {url} ")).link(), Some(url));
+        }
+        for not_a_link in ["see HTTPS://example.com", "HTTPS://example.com and more", "FTP://example.com/x", "https://", "abcde🌐example.com"] {
+            assert_eq!(of(not_a_link).link(), None);
+        }
+        let mut s = Stash::default();
+        s.push(text("HTTPS://example.com/AbC"), 1, None);
+        s.push(text("an unrelated note"), 2, None);
+        assert_eq!(s.find("link", Sort::All), [1]);
+    }
+    #[test]
     fn screenshots() {
         for (program, keys, is) in [
             (r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool\SnippingTool.exe", None, true),
             ("ShareX.exe", None, true),
+            // It has changed its name from one version to the next.
+            (r"C:\Program Files\Snow Shot\snowshot.exe", None, true),
+            (r"C:\Program Files\Snow Shot\bin\snow_shot.exe", None, true),
+            ("snow_shot_mini.exe", None, true),
+            ("SnipLite.exe", None, true),
+            ("sniplite_2.0_full.exe", None, true),
             (r"C:\Windows\explorer.exe", Some(3), true),
             ("", Some(60), true),
             ("", Some(61), false),
@@ -530,7 +635,21 @@ mod tests {
         let kept = serde_json::to_string(&s).unwrap();
         assert!(!kept.contains("111222") && kept.contains("333444") && s.items.len() == 3, "{kept}");
         assert_eq!(serde_json::from_str::<Stash>(&kept).unwrap().next, 3, "the next one gets a number of its own");
-        assert!(s.forget_secrets() && !s.forget_secrets() && s.items.len() == 2);
+        assert!(s.forget_secrets(false) && !s.forget_secrets(true) && s.items.len() == 2);
+    }
+    #[test]
+    fn old_things_go_unless_they_are_pinned() {
+        const DAY: i64 = 86_400;
+        let mut s = Stash::default();
+        for (k, at) in [(image("old"), DAY), (text("kept"), DAY), (text("old"), DAY), (text("no time"), 0), (text("new"), 9 * DAY)] {
+            s.push(k, at, None);
+        }
+        s.items.iter_mut().find(|i| i.kind == text("kept")).unwrap().pinned = true;
+        assert_eq!(s.tidy(400 * DAY, 0), None, "never");
+        assert_eq!(s.tidy(8 * DAY, 7), None, "not old enough yet");
+        assert_eq!(s.tidy(8 * DAY + 1, 7), Some(vec!["old.png".to_string()]));
+        assert_eq!(s.items.iter().map(|i| i.line()).collect::<Vec<_>>(), ["new", "no time", "kept"]);
+        assert_eq!(s.tidy(8 * DAY + 1, 7), None);
     }
     #[test]
     fn reads_what_older_versions_wrote() {
