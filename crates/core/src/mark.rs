@@ -172,10 +172,36 @@ mod tests {
             }
         }
     }
+    /// Whether two icons look the same. The last digit of a root or a curve is not the same on every system, so a point may be a
+    /// step lighter or darker, and what can hardly be seen may have any colour.
+    fn alike(a: &[u8], b: &[u8]) -> bool {
+        let shown = |p: &[u8; 4], i: usize| if i == 3 { p[3] as i32 } else { p[i] as i32 * p[3] as i32 / 255 };
+        let mut at = 6 + 16 * SIZES.len();
+        a.len() == b.len()
+            && a[..at] == b[..at]
+            && SIZES.iter().all(|size| {
+                let (px, end) = (at + 40, at + 40 + (size * size * 4) as usize);
+                let next = end + (size.div_ceil(32) * 4 * size) as usize;
+                let same = a[at..px] == b[at..px] && a[end..next] == b[end..next];
+                let mut points = a[px..end].as_chunks::<4>().0.iter().zip(b[px..end].as_chunks::<4>().0);
+                at = next;
+                same && points.all(|(a, b)| (0..4).all(|i| shown(a, i).abs_diff(shown(b, i)) <= 3))
+            })
+    }
     /// After a change of the drawing: `cargo run -p smooth-core --example icon`.
     #[test]
     fn the_program_has_this_icon() {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../shell/res/app.ico");
-        assert!(std::fs::read(file).is_ok_and(|b| b == ico()), "{file} is not what is drawn here");
+        let (there, here) = (std::fs::read(file).unwrap(), ico());
+        assert!(alike(&there, &here), "{file} is not what is drawn here");
+        // A step more or less is no other icon, a point of another colour is.
+        let first = 6 + 16 * SIZES.len() + 40;
+        let middle = first + (16 * 8 + 8) * 4;
+        for (by, same) in [(1, true), (2, true), (40, false)] {
+            let mut other = here.clone();
+            other[middle + 1] = other[middle + 1].wrapping_add(by);
+            assert_eq!(alike(&there, &other), same, "{by}");
+        }
+        assert!(!alike(&there, &here[..here.len() - 1]));
     }
 }
