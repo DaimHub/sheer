@@ -845,8 +845,8 @@ impl App {
                 self.look_around();
                 // Windows are heard of when they change. What nobody tells, such as a game that takes a screen for itself, comes
                 // soon after such a change.
-                self.wait = (self.wait * 2).max(1000);
-                if self.wait < 60_000 {
+                self.wait = longer(self.wait);
+                if self.wait < SELDOM {
                     self.after(Tick::Look, self.wait);
                 }
             }
@@ -2968,6 +2968,13 @@ impl App {
     }
 }
 
+/// From here on nobody looks again without being asked to, in milliseconds.
+const SELDOM: u64 = 60_000;
+/// How long it takes until the next look after this one. While the pointer keeps the bar there somebody looks all the time, so
+/// this is asked for again and again.
+fn longer(wait: u64) -> u64 {
+    (wait * 2).clamp(1000, SELDOM)
+}
 /// Whether Sheer should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
@@ -3000,6 +3007,12 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn looks_become_rare_and_never_stop_the_app() {
+        let waits: Vec<_> = std::iter::successors(Some(0), |w| Some(longer(*w))).take(1000).collect();
+        assert_eq!(waits[..8], [0, 1000, 2000, 4000, 8000, 16_000, 32_000, SELDOM]);
+        assert!(waits[7..].iter().all(|w| *w == SELDOM));
+    }
 
     #[test]
     fn a_bar_next_to_a_game_is_still_measured() {
