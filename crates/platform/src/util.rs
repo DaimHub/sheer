@@ -534,7 +534,16 @@ mod tests {
     #[test]
     fn it_stays() {
         use super::*;
+        use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES};
         let open = |how| unsafe { OpenProcess(how, false, GetCurrentProcessId()).map(|p| CloseHandle(p)).is_ok() };
+        // PowerShell of an administrator hands on the right to open whatever there is. Without that it is a program like any other.
+        unsafe {
+            let (mut own, mut right) = (HANDLE::default(), TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() });
+            LookupPrivilegeValueW(None, SE_DEBUG_NAME, &mut right.Privileges[0].Luid).unwrap();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut own).unwrap();
+            AdjustTokenPrivileges(own, false, Some(&right), 0, None, None).unwrap();
+            let _ = CloseHandle(own);
+        }
         assert!(open(PROCESS_TERMINATE));
         assert!(stays());
         assert!(!open(PROCESS_TERMINATE), "it can be ended like any other");

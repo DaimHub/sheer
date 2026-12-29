@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      - run: rustup toolchain install
       - uses: actions/cache@v4
         with:
           path: |
@@ -29,13 +29,21 @@ jobs:
           key: check-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked --keep-going
-      - run: cargo test --workspace --locked
+      # The log is only for those who have an account at GitHub. What went wrong is said where everybody can read it.
+      - name: cargo test
+        shell: bash
+        run: |
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee tests.txt && exit
+          bad=$(grep -A3 -E 'panicked at|^error|FAILED$' tests.txt | head -90)
+          bad=${bad//'%'/%25} bad=${bad//$'\r'/}
+          echo "::error title=Tests::${bad//$'\n'/%0A}"
+          exit 1
 
   release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup toolchain install
       - run: cargo build --release --locked -p smooth-shell
       - run: target\release\sheer.exe --version
       - uses: actions/upload-artifact@v4

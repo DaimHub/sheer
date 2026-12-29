@@ -281,7 +281,7 @@ pub struct Load {
 pub fn share(l: &[Load]) -> Option<f32> {
     let all: u64 = l.iter().map(|l| l.total).sum();
     let done: u64 = l.iter().map(|l| l.done.min(l.total)).sum();
-    (all > 0 && l.iter().all(|l| l.total > 0)).then(|| (done as f64 / all as f64) as f32)
+    (all > 0 && l.iter().all(|l| l.total > 0)).then_some((done as f64 / all as f64) as f32)
 }
 /// How many seconds they will take.
 pub fn left(l: &[Load]) -> Option<u64> {

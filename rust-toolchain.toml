@@ -1,0 +1,5 @@
+# The same for everybody and for GitHub, so that a new version of Rust does not find fault with a release.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
