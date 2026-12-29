@@ -130,13 +130,13 @@ pub fn draw(ui: &mut Ui) {
     let held = st.held_sign.filter(|h| h.1 == ctx.monitor);
     let is_held = |l: &Stands| held.is_some_and(|h| h.0 == l.sign);
     let line = line(st, sh, ctx, None);
-    // The names of the app and its window are other ones all the time. What comes after them goes along at once, or with the
-    // island they are on.
+    // The names of the app and its window are other ones all the time. What comes after them on the same side goes along at once,
+    // or with the island they are on. The other sides stand by themselves.
     let varies = |l: &Stands| l.side == signs::LEFT && matches!(l.sign, Sign::App | Sign::Title | Sign::Music);
     let mut names = std::collections::HashMap::new();
     let (mut to, mut now) = (0.0, 0.0);
     for l in &line {
-        names.insert(l.sign, (to, now));
+        names.insert(l.sign, if l.side == signs::LEFT { (to, now) } else { (0.0, 0.0) });
         if varies(l) && !is_held(l) {
             ui.within(l.sign);
             to += l.w;
@@ -403,6 +403,7 @@ fn title<'a>(all: &'a str, app: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Moves;
     use smooth_core::config::StatusBar;
     fn screen(w: f32) -> (State, Shared, Ctx) {
         let mut st = State::new(Default::default(), Default::default());
@@ -432,6 +433,37 @@ mod tests {
                 for l in &line {
                     assert_eq!(sign_at(&st, &sh, ctx, l.x + l.w / 2.0), Some(l.sign));
                 }
+            }
+        }
+    }
+    /// Another window comes to the front. Nothing moves on the other sides, not even for a moment.
+    #[test]
+    fn a_longer_title_moves_only_what_stands_after_it() {
+        let spring = Some(smooth_motion::Spring::new(18.0, 0.7));
+        for isles in Isles::ALL {
+            for signs in [
+                [vec![Sign::Mark, Sign::App, Sign::Title], vec![Sign::Weather], vec![Sign::Cpu, Sign::Memory, Sign::Quick, Sign::Clock]],
+                [vec![Sign::Title, Sign::Cpu], vec![Sign::Quick, Sign::Clock], vec![Sign::Memory, Sign::Github]],
+            ] {
+                let (mut st, sh, ctx) = screen(2560.0);
+                (st.cfg.status.isles, st.cfg.status.signs) = (*isles, signs.clone());
+                let win = |title: &str| smooth_platform::wins::Win { hwnd: 5, title: title.into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 1 };
+                let (moves, start) = (Moves::default(), std::time::Instant::now());
+                let mut seen: Vec<Vec<(String, Rect)>> = vec![];
+                for (n, title) in std::iter::repeat_n("A page", 2).chain(std::iter::repeat_n("A page with a name that goes on for much longer than that", 40)).enumerate() {
+                    st.wins = vec![win(title)];
+                    moves.begin(start + std::time::Duration::from_millis(16 * n as u64), spring);
+                    let size = (place(&st, ctx.w).w, place(&st, ctx.w).h);
+                    sh.scene(size, 1.0, Rect::default(), |p| {
+                        let mut ui = Ui::moving(p, &st, ctx, &What::Top, &moves);
+                        draw(&mut ui);
+                        // What stands right of all that begins with the title.
+                        seen.push(ui.out.spots.iter().filter(|s| s.r.x > 900.0).map(|s| (s.label.clone(), s.r)).collect());
+                    });
+                    moves.end();
+                }
+                assert!(seen[0].len() > 2, "{seen:?}");
+                assert!(seen.iter().all(|s| *s == seen[0]), "{isles:?} {signs:?}: {seen:?}");
             }
         }
     }

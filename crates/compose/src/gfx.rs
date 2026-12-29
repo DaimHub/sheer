@@ -54,6 +54,16 @@ pub(crate) fn factory() -> Result<ID2D1Factory1> {
     unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
 }
 
+impl Shared {
+    /// See `Gfx::scene`. Without anything to show it on.
+    pub fn scene(&self, size: (f32, f32), scale: f32, seen: Rect, draw: impl FnOnce(&mut Painter)) -> Scene {
+        let (from, pieces) = (tally::begin(), RefCell::default());
+        draw(&mut Painter::new(&pieces, self, scale, size, seen));
+        let s = Scene { pieces: pieces.into_inner(), scale };
+        tally::look(from, s.pieces());
+        s
+    }
+}
 impl Gfx {
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
@@ -119,11 +129,7 @@ impl Gfx {
     }
     /// What there is on an area of this size, as far as it is in `seen`.
     pub fn scene(&self, size: (f32, f32), scale: f32, seen: Rect, draw: impl FnOnce(&mut Painter)) -> Scene {
-        let (from, pieces) = (tally::begin(), RefCell::default());
-        draw(&mut Painter::new(&pieces, &self.shared, scale, size, seen));
-        let s = Scene { pieces: pieces.into_inner(), scale };
-        tally::look(from, s.pieces());
-        s
+        self.shared.scene(size, scale, seen, draw)
     }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
     pub fn offscreen(&self, w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
