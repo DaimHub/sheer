@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Sheer: what they will notice, in plain words.
 
+## 1.1.0
+
+### New
+
+- With another screen beyond the edge where the bar hides, the pointer stops there for a moment, so that the bar comes out. Keep pushing and
+  you get across. It is on from the start, and *Settings → Place and apps → Hiding* turns it off or makes it hold longer. The status bar has it too
+  when it hides.
+
+### Better
+
+- The right side of the status bar stands still when another window comes to the front.
+
 ## 1.0.0
 
 The first version of Sheer. It is built on Smooth 0.6.0 by fursonek and others, and this is what it adds.
