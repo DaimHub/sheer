@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Sheer: what they will notice, in plain words.
 
+## 1.1.2
+
+### Fixed
+
+- Sheer stays closed when you quit it. It crashed at the very last moment, and then started again by itself.
+
 ## 1.1.1
 
 ### Fixed
