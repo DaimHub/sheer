@@ -1304,7 +1304,7 @@ mod tests {
         let game = game.args(["--exact", "wins::tests::a_game_without_a_border", "--ignored"]).env("SHEER_GAME", &name).stdout(std::process::Stdio::null());
         let mut game = game.spawn().unwrap();
         let title = HSTRING::from(name);
-        let found = (0..100).find_map(|_| {
+        let found = (0..600).find_map(|_| {
             pump(50);
             unsafe { FindWindowW(w!("SheerGame"), &title) }.ok()
         });

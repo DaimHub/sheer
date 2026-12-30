@@ -949,7 +949,7 @@ impl Overlay {
                     let held = held.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     shut |= !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
-                    // Growing swings a little, going back does not.
+                    // What goes back keeps pace with what closes up next to it.
                     let spring = match panel {
                         _ if held || unseen => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
@@ -1085,7 +1085,8 @@ impl Overlay {
                     // From one app to the next the pointer is waiting for the pictures. With the bar it goes as fast as that.
                     let along = s.what == p.what && (s.rect.w, s.rect.h) == (r.w, r.h);
                     let quick = !along && s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    note(s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) }));
+                    let on = if quick { motion.hurry() } else { motion.panel() };
+                    note(s.update(&cx, &p.what, r, dirty, on.filter(|_| !jump)));
                     s.home = home(&p.what, r, from);
                 }
                 (None, Some((r, from, p))) => {
@@ -1110,12 +1111,12 @@ impl Overlay {
                     let at = |(x, y): (f32, f32)| (x * self.scale, y * self.scale);
                     note(match &p.what {
                         // Whoever goes through the windows has waited already, and is in a hurry.
-                        What::Switcher => s.glass.pop_in(at(if at_bar { foot(r) } else { r.center_point() }), 0.94, motion.follow(), motion.popover().mul_f32(0.4)),
+                        What::Switcher => s.glass.pop_in(at(if at_bar { foot(r) } else { r.center_point() }), 0.94, motion.hurry(), motion.popover().mul_f32(0.4)),
                         w if in_the_middle(w) || centred(st, w) || matches!(w, What::StartFolder(_)) && icon.is_none() => s.glass.pop_in(at(r.center_point()), 0.86, motion.panel(), motion.popover()),
-                        What::Tip(_) => s.glass.pop_in(at(near(r, from)), 0.8, motion.follow(), motion.popover()),
+                        What::Tip(_) => s.glass.pop_in(at(near(r, from)), 0.8, motion.hurry(), motion.popover()),
                         w => {
                             s.round = icon.map(|_| views::start::FOLDER_RADIUS * views::corners(st));
-                            s.unfold(&cx, home(w, r, from), if panel_owner(w).is_some() || icon.is_some() { motion.panel() } else { motion.follow() })
+                            s.unfold(&cx, home(w, r, from), if panel_owner(w).is_some() || icon.is_some() { motion.panel() } else { motion.hurry() })
                         }
                     });
                     *slot = Some(s);
@@ -1275,7 +1276,7 @@ impl Overlay {
                     if let (None, Some((_, r))) = (f.at(), &card) {
                         f.go(px(*r, k), 15.0 * k, None, motion.popover())?;
                     }
-                    f.go(to, 11.0 * k, motion.follow(), motion.popover())?;
+                    f.go(to, 11.0 * k, motion.hurry(), motion.popover())?;
                 }
             }
             (None, Some(t)) => {
@@ -1624,15 +1625,13 @@ impl Overlay {
                 if i == Island::Apps {
                     let _ = s.page.emerge(&cx, x - place.at, after);
                 }
-                // What grows from less swings further, so the place of the pointer stands out.
+                // What is close grows from less, so the place of the pointer stands out.
                 c.enter(self.away(st, s.rect, pull, 0.66 - 0.36 * near), motion.emerge(near), after, motion.content_out())
             } else {
                 // The furthest go first, the last one is where the pointer was.
                 let after = motion.wave((last - f) * 0.4);
                 longest = longest.max(after);
-                // Not beside something full screen, which is to have the edge at once.
-                let run_up = motion.run_up(near).filter(|_| !self.alone && !self.kept_off);
-                c.leave(self.away(st, s.rect, pull * 0.6, 0.72), motion.sink(), after, motion.sinking(), run_up)
+                c.leave(self.away(st, s.rect, pull * 0.6, 0.72), motion.sink(), after, motion.sinking())
             };
         }
         longest + motion.sinking()
@@ -1758,7 +1757,7 @@ impl Overlay {
     pub fn lift(&self, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let by = if up && !motion.reduced { (3.0 * self.scale).round() } else { 0.0 };
-        let _ = s.glass.lift(self.edge.inward(by), motion.follow());
+        let _ = s.glass.lift(self.edge.inward(by), motion.feedback());
     }
     /// Would something of this size show here, with the pointer there on the desktop?
     pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {
@@ -1824,7 +1823,7 @@ impl Overlay {
     pub fn land(&self, i: Island, motion: Motion) {
         let told = self.open.beside.as_ref().filter(|_| i == Island::Status);
         if let Some(s) = told.or(self.surface(Slot::Bar(i))).filter(|_| !motion.reduced && self.side.shows(i)) {
-            let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+            let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.feedback()));
         }
     }
     /// For games: not even the thread at the edge stays.

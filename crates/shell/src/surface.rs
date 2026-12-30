@@ -1205,8 +1205,8 @@ impl Page {
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
         let k = cx.scale;
-        let (by, on) = if at.is_some() { (2.0 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
-        self.part(p).map_or(&self.light, |b| &b.light).squeeze(by, on, Instant::now())?;
+        let by = if at.is_some() { 2.0 * k } else { 0.0 };
+        self.part(p).map_or(&self.light, |b| &b.light).squeeze(by, cx.motion.feedback(), Instant::now())?;
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q, c))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?, s.light)))).filter(|_| !time.is_zero()) else { return Ok(()) };
         let light = c.alpha((c.a * 3.2).min(0.5));

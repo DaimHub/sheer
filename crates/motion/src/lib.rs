@@ -188,11 +188,16 @@ impl Motion {
             Duration::from_secs_f32(ms / 1000.0 / self.k())
         }
     }
-    /// The pill growing into a panel, an island opening.
+    /// The pill growing into a panel, what opens at the status bar, others making room. It stops where it should, like everything
+    /// that glass does: all that is on it would go too far with it and come back, and that reads as one movement too many.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(20.0, 1.0)
     }
-    /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
+    /// The same for what the pointer is waiting for: a menu, the windows of an app, a tip, the outline of the place a window is to have.
+    pub fn hurry(&self) -> Option<Spring> {
+        self.spring(28.0, 1.0)
+    }
+    /// Shrinking back.
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(19.0, 1.0)
     }
@@ -226,19 +231,13 @@ impl Motion {
         self.time(210.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
-    /// what is close swings the most, so the bar looks fullest where the pointer is.
+    /// what is close is the fastest, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+        self.spring(31.0 + 9.0 * near, 1.0)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
         self.spring(18.0, 1.0)
-    }
-    /// The run-up before that: how fast it sets out the other way, as a part of the whole way each second. With the spring it
-    /// gets faster, so it goes equally far back at any speed. What is close to the pointer goes further, and nothing where
-    /// it is to be calm.
-    pub fn run_up(&self, near: f32) -> Option<f32> {
-        self.sink().filter(|_| self.style != Style::Calm).map(|s| s.omega * (0.36 + 0.22 * near))
     }
     /// How long that can be seen.
     pub fn sinking(&self) -> Duration {
@@ -248,7 +247,7 @@ impl Motion {
     pub fn wave(&self, far: f32) -> Duration {
         self.time((far / 8.0).clamp(0.0, 120.0))
     }
-    /// Something small that was let go, or has just appeared.
+    /// An icon that was let go, or has just appeared. It is small and has nothing on it that would swing along.
     pub fn bounce(&self) -> Option<Spring> {
         self.spring(25.0, 0.42)
     }
@@ -321,21 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_lifts_a_little_and_leaves_as_soon_as_before() {
-        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
-            let m = Motion { speed, ..Default::default() };
-            for (near, height) in [(0.0, 2.0..4.0), (1.0, 5.0..8.0)] {
-                let at = |part| m.sink().unwrap().sample(0.0, -76.0 * m.run_up(near).unwrap(), 76.0, m.sinking().as_secs_f32() * part);
-                assert!(height.contains(&-at(0.08).0), "{:?}", at(0.08));
-                assert!(at(0.25).1 > 0.0, "on its way after a quarter of the time");
-                assert!((0.9..=1.0).contains(&(at(1.0).0 / 76.0)));
-            }
-        }
-        for m in [Motion { reduced: true, ..Default::default() }, Motion { style: Style::Calm, ..Default::default() }] {
-            assert_eq!(m.run_up(1.0), None);
-        }
-    }
-    #[test]
     fn it_is_there_when_it_says_so() {
         let t0 = Instant::now();
         for z in [0.5, 0.78, 1.0, 1.6] {
@@ -388,13 +372,13 @@ mod tests {
         };
         for i in 0..1500 {
             let m = Motion { style: [Style::Springy, Style::Calm][i % 2], speed: [Speed::Relaxed, Speed::Normal, Speed::Snappy][i % 3], reduced: false };
-            let springs = [m.panel(), m.retreat(), m.follow(), m.glide(), m.emerge(any(0.0, 1.0)), m.sink(), m.bounce(), m.swing(), m.feedback()].map(Option::unwrap);
+            let springs = [m.panel(), m.hurry(), m.retreat(), m.follow(), m.glide(), m.emerge(any(0.0, 1.0)), m.sink(), m.bounce(), m.swing(), m.feedback()].map(Option::unwrap);
             // Pixels, or a part between 0 and 1.
             let size = if i % 5 == 0 { 1.0 } else { any(10.0, 2000.0) };
             let (mut now, mut a) = (Instant::now(), Animated::new(any(-size, size)));
             let (mut furthest, mut fastest) = (size, 0f32);
             for turn in 0..1 + i % 7 {
-                let spring = springs[any(0.0, 8.99) as usize];
+                let spring = springs[any(0.0, 9.99) as usize];
                 let (x, v) = a.at(now);
                 a.go(now, any(-size, size), Some(spring));
                 let (x2, v2) = a.at(now);
@@ -455,14 +439,33 @@ mod tests {
         let m = Motion::default();
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
-        assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+        assert!(m.emerge(1.0).unwrap().omega > m.emerge(0.0).unwrap().omega);
+    }
+
+    /// Whatever moves glass gets there without ever having been too far, not even by a part of a pixel.
+    #[test]
+    fn glass_stops_where_it_should() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            for style in [Style::Springy, Style::Calm] {
+                let m = Motion { speed, style, ..Default::default() };
+                let all = [m.panel(), m.hurry(), m.retreat(), m.emerge(0.0), m.emerge(0.4), m.emerge(1.0), m.sink(), m.feedback()];
+                for s in all.map(Option::unwrap) {
+                    let mut last = 0.0;
+                    for ms in 0..1500 {
+                        let x = s.sample(0.0, 0.0, 2000.0, ms as f32 / 1000.0).0;
+                        assert!(x >= last - 0.001 && x <= 2000.001, "{style:?} {speed:?} {s:?}: {last}, then {x}");
+                        last = x;
+                    }
+                    assert!(last > 1999.9, "{style:?} {speed:?} {s:?}: {last}");
+                }
+            }
+        }
     }
 
     #[test]
     fn calm_never_overshoots() {
         let m = Motion { style: Style::Calm, ..Default::default() };
-        assert_eq!(m.panel().unwrap().overshoot(), 0.0);
-        assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
+        assert!([m.follow(), m.bounce(), m.swing()].iter().flatten().all(|s| s.overshoot() == 0.0));
         assert!(m.hop().is_zero());
     }
 }

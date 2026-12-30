@@ -3,7 +3,7 @@
 What is under a version here becomes the text of its release, and what the program shows before an update and after it. So it is
 written for those who use Sheer: what they will notice, in plain words, and what most of them will notice first.
 
-## 1.2.3
+## 1.2.4
 
 ### Faster
 
@@ -13,6 +13,7 @@ written for those who use Sheer: what they will notice, in plain words, and what
 
 ### Fixed
 
+- Whatever opens at the bar stops where it should, as it does at the status bar. A panel went a little too far and came back down, with everything on it. The bar did the same when it came out of hiding, and it lifted a little before it went back.
 - When the music or a video is over, its island gets narrower until it is gone, without leaving its place, and the others close the gap. It used to fly up across the screen.
 - An island that you take off the bar goes the same way, and the settings close where they are after you have moved them.
 - The light under the pointer is the same everywhere: it comes up softly, glides from one button to the next and goes out softly. Between buttons of different widths it used to jump, most of all in the status bar. On what is white, like a tile that is switched on, it could hardly be seen, so there it is dark now.

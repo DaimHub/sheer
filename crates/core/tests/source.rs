@@ -127,3 +127,21 @@ fn colours_are_named_in_one_place() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// All that is on glass hangs on it and would swing with it, on a panel of the bar everything there is. So a function that moves glass
+/// has nothing to do with the springs that go too far. Those are for what is small: icons, rings, what hangs on the pointer.
+#[test]
+fn glass_never_goes_too_far() {
+    // The glass itself, the surface it belongs to, and what takes it over the edge of the screen.
+    const GLASS: [&str; 8] = [".glass.", "g.move_to(", "g.vanish(", "s.update(", "s.unfold(", "s.come_back(", "c.enter(", "c.leave("];
+    const SWING: [&str; 3] = [".follow()", ".bounce()", ".swing()"];
+    let (mut n, mut bad) = (0, vec![]);
+    for (name, s) in code() {
+        let starts: Vec<_> = s.match_indices("fn ").map(|f| f.0).chain([s.len()]).collect();
+        for f in starts.windows(2).map(|w| &s[w[0]..w[1]]).filter(|f| GLASS.iter().any(|g| f.contains(g))) {
+            n += 1;
+            bad.extend(SWING.iter().filter(|w| f.contains(**w)).map(|w| format!("{name}: {} has {w}", f.lines().next().unwrap())));
+        }
+    }
+    assert!(n > 10 && bad.is_empty(), "{n} {bad:#?}");
+}

@@ -97,16 +97,22 @@ folder during that movement reuses the sheet and reverses the springs and fades.
 Measured, because the documentation says otherwise: what the Windows spring animation calls `Period` is `1/ω`, not the time of one
 oscillation.
 
+Glass stops where it should. What is on a panel hangs on the point that stays while the panel grows, and at the bar that is its lower edge. When
+panels still swung, going too far by a fiftieth, everything on them went up with the glass and came back down. At the status bar the same swing moved
+nothing but the lower edge, so the one seemed to bounce and the other did not. All springs for glass are critically damped now (`panel`, `hurry`,
+`retreat`, `emerge`, `sink`, `feedback`), and none is slower for it: they are at rest sooner than those that swung. What is small and has nothing on it
+may swing: the icons, the rings, what hangs on the pointer. Two tests refuse the fault, one a spring for glass that goes too far, the other a function
+that moves glass and knows one of the springs that swing.
+
 Three things move on layers of their own, so that they never have to know about each other:
 
 - An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back. All islands set out from the pointer: the delay grows
-  with the distance to it, and what is close starts smaller and is damped less, so it swings further. That is why the bar looks fullest where the
-  pointer is. A carrier that is called back halfway turns around where it is. Before it leaves, the bar lifts a little, most where the pointer was. That is
-  only the speed it sets out with, so it is gone as soon as without. The island for what goes on, where the date is not in the bar, comes the same way
-  by itself. An island that is no longer wanted does not travel: it closes up where it is until nothing is left (`Surface::vanish`), on the spring on
-  which the others close the gap and towards the point where they meet, so it fits between them all the time. That point is its middle, or its outer
-  end in a row at an end of the screen. It closes up along the bar only: it stays as tall as it was, and what is on it stands still while the round
-  ends close over it. The bar does not take it along either when it comes or goes at the same moment.
+  with the distance to it, and what is close starts smaller and is faster. That is why the bar looks fullest where the pointer is. A carrier that is
+  called back halfway turns around where it is. The island for what goes on, where the date is not in the bar, comes the same way by itself. An island
+  that is no longer wanted does not travel: it closes up where it is until nothing is left (`Surface::vanish`), on the spring on which the others close
+  the gap and towards the point where they meet, so it fits between them all the time. That point is its middle, or its outer end in a row at an end of
+  the screen. It closes up along the bar only: it stays as tall as it was, and what is on it stands still while the round ends close over it. The bar does
+  not take it along either when it comes or goes at the same moment.
 - An app icon is two visuals. The outer one glides along the bar and grows under the pointer, by an expression; the inner one is squashed by a click
   and hops.
 - The light on a button is squeezed by a click, and another one, round and clipped to the button, spreads from there. It is thrown away afterwards.

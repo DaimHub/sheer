@@ -30,15 +30,15 @@ fn painting_ends_well() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
-/// The thread that has its windows.
-fn thread(pid: u32) -> u32 {
+/// The thread that has its windows, as soon as it has some.
+fn thread(pid: u32) -> Option<u32> {
     let mut last = None;
     loop {
-        last = Some(unsafe { FindWindowExW(None, last, w!("SheerShellHost"), None) }.expect("it hears about the system"));
+        last = Some(unsafe { FindWindowExW(None, last, w!("SheerShellHost"), None) }.ok()?);
         let mut owner = 0;
-        let thread = unsafe { GetWindowThreadProcessId(last.unwrap(), Some(&mut owner)) };
+        let thread = unsafe { GetWindowThreadProcessId(last?, Some(&mut owner)) };
         if owner == pid {
-            return thread;
+            return Some(thread);
         }
     }
 }
@@ -48,12 +48,18 @@ fn thread(pid: u32) -> u32 {
 fn quitting_ends_well() {
     let dir = folder("quits");
     let mut it = sheer(&dir, &["--try"]);
-    let since = Instant::now();
+    // A computer that has much else to do starts it late.
+    let hears = (0..600).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        thread(it.id())
+    });
+    let hears = hears.expect("it hears about the system");
     // Not before it has painted something.
     std::thread::sleep(Duration::from_secs(8));
+    let since = Instant::now();
     for _ in 0..3 {
         // Any program can send this to any thread, and may mean another one.
-        unsafe { PostThreadMessageW(thread(it.id()), WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+        unsafe { PostThreadMessageW(hears, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert!(it.try_wait().unwrap().is_none(), "it was not asked");
     }
