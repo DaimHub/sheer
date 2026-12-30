@@ -80,7 +80,7 @@ impl App {
     }
     /// Look for phones, or stop doing so, whatever the settings say now.
     pub fn follow_phones(&mut self) {
-        let on = self.st.cfg.phone.on;
+        let on = self.st.cfg.phone.on && !self.run.tame;
         if on == self.to.phones.is_some() {
             return;
         }

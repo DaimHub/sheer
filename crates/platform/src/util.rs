@@ -16,6 +16,7 @@ use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATIO
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
 use windows::Win32::System::Threading::*;
@@ -57,6 +58,16 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
+/// Somebody only tries this program out (`--try`). It hides nothing of Windows then, so whatever is out of sight belongs to another copy
+/// beside it, and is not its to give back.
+static TRIAL: AtomicBool = AtomicBool::new(false);
+pub fn set_trial(on: bool) {
+    TRIAL.store(on, Ordering::SeqCst);
+}
+pub fn on_trial() -> bool {
+    TRIAL.load(Ordering::SeqCst)
+}
+
 /// `%LOCALAPPDATA%\Sheer`, or `SHEER_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SHEER_HOME") {
@@ -67,7 +78,11 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    (millis() / 1000) as i64
+}
+/// The same with what has passed of the second.
+pub fn millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 const EPOCH: i64 = 11_644_473_600;
 /// Seconds of local time for a moment in UTC, daylight saving included.
@@ -582,6 +597,12 @@ pub fn stays() -> bool {
     }
 }
 
+/// When this program has to make way for an installer or for a new version from the Store, Windows starts it again afterwards, with these
+/// arguments, if it has been there for a minute. After a crash that is up to the guard, and at the start of Windows up to the user.
+pub fn come_back(args: &str) {
+    let _ = unsafe { RegisterApplicationRestart(&HSTRING::from(args), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) };
+}
+
 /// Right after signing in, not every service of Windows is there yet. Ask again, less and less often, for about two minutes.
 pub(crate) fn patiently<T>(f: impl Fn() -> Result<T>) -> Option<T> {
     [0, 1, 2, 4, 8, 15, 30, 60].into_iter().find_map(|s| {
@@ -762,7 +783,7 @@ pub fn account_picture() -> Option<String> {
     ["Image192", "Image208", "Image240", "Image448", "Image96"].into_iter().filter_map(|n| reg_text(HKEY_LOCAL_MACHINE, &key, n)).find(|p| Path::new(p).is_file())
 }
 /// The number of the account, the way the registry writes it.
-fn own_sid() -> Option<String> {
+pub fn own_sid() -> Option<String> {
     use windows::Win32::Security::*;
     unsafe {
         let mut t = HANDLE::default();

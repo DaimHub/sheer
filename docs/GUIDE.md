@@ -5,9 +5,10 @@ What there is in Sheer, and where to set it. Nearly everything has a switch; a f
 **First steps.** A right click on an empty place of the bar opens its menu, with the settings in it. The Windows key opens Start. Whoever
 has used Smooth before finds the same settings here; they are copied, so neither program changes those of the other. Opening another version
 of `sheer.exe` while one runs is enough: it takes the place of the one that runs, and that one stays next to it under its number, such as
-`sheer-1.0.0.exe`. *Settings → General* can install it, so that it is in Start and under *Installed apps*, and *Settings → About and privacy*
-writes all settings into a file, for another PC or to be safe, and reads them from one. `config.toml` can be changed by hand too: it counts as
-soon as it is saved.
+`sheer-1.0.0.exe`. *Settings → General* can install it, so that it is in Start and under *Installed apps*, and have it there right after you sign
+in to Windows. For that it is on the list of *Startup apps* in the Task Manager, where it can be switched off as well, and has a task in the Task
+Scheduler, which comes and goes with it. *Settings → About and privacy* writes all settings into a file, for another PC or to be safe, and reads them
+from one. `config.toml` can be changed by hand too: it counts as soon as it is saved.
 
 **Beside other programs.** As long as another program has taken the place of the taskbar, that one keeps the taskbar and the keys, and
 Sheer only stands beside it, also when the other one is started later. Its bar is at the top of the screen then, out of the way. It
@@ -54,7 +55,7 @@ no room. The meters come in full, compact or as a number alone, and in their pan
 click goes to one of them, the wheel to the next, and a right click adds or closes one.
 
 **The date tells what goes on.** On its island the music, a timer, a download or a message comes in front of
-the time. *Home* is a small house on it that is always there, or a bell with the number of new notifications. The part with the
+the time. *Home* is a small house on it that is always there, or a bell with the number of new notifications of Windows. The part with the
 sound opens the sound, with a switch to mute it. The clock can have seconds, the date comes in three forms, beside or below the time, and each of the signs can be left out. The
 language of the keyboard stands there as soon as there is more than one, and small rings can show the batteries of what is connected over Bluetooth.
 
@@ -170,15 +171,18 @@ hides by itself leaves the whole screen to the windows, and is back at a touch o
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>G</kbd> | arrange the windows of this screen, or stop it |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | share it in another way |
 | <kbd>Win</kbd>+arrow | go to the window beside the one in front, also on the next screen |
-| <kbd>Win</kbd>+<kbd>Alt</kbd>+arrow | swap the window in front with the one beside it, also on the next screen |
+| <kbd>Win</kbd>+<kbd>Alt</kbd>+arrow | swap the window in front with the one beside it, or take it to the next screen |
 | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> | make the window in front smaller or bigger |
 
-With the mouse a window is dragged onto the place it should have, and pulled at its edge to share the room in another
-way. Where nothing is arranged, <kbd>Win</kbd> and an arrow do what they do in Windows.
+A window that is dragged with the mouse takes the place nearest to where it is let go of: to the left or right, above or
+below, and on the next screen too. An outline shows which one that is, the others make room, and <kbd>Esc</kbd> leaves
+everything as it was. The picture of a window that is dragged out of the bar does the same. Pulled at its edge, a window
+shares the room in another way. Where nothing is arranged, <kbd>Win</kbd> and an arrow do what they do in Windows.
 
 **What is to be done speaks up.** A to-do can have a day, a time and a way to come again, simply by
 writing them down: *rent on the 5th at 9:00 every month*, *poubelles un mardi sur deux*, *drink water every 2 hours from 9 to 18:00*, *remind me to call Sam in 20
-minutes*. French and English are understood in full, the other languages a day and a time. While you type,
+minutes*. French and English are understood in full. In the other languages a day, a time and how often are, in the words that Sheer itself has for it: *jeden Dienstag*,
+*cada 2 semanas*, *毎月5日*. While you type,
 the end of the field shows how it is understood. When it is time the island of the date says so, with *Done* and *Later* next to it,
 and it stays there until it is answered. A right click on a to-do puts it off, repeats or changes it. It works from the
 search too, and to-dos with a day are in the calendar.
@@ -216,7 +220,8 @@ are not loaded, so whoever has sent it does not find out that it was opened.
 
 **The phone.** With the free app [KDE Connect](https://kdeconnect.kde.org/download.html) on an Android
 phone in the same network, the phone has a place on the bar: a ring for its battery, and the apps on it that have something to
-say. The island of the date shows its notifications, to be answered or put away on both sides, and who is calling, with a button that stops
+say. As long as they do, its sign is a buzzing phone, there and on the status bar, while a bell with a number stands for Windows. What comes
+from the phone also has a small phone in the corner of its picture. The island of the date shows its notifications, to be answered or put away on both sides, and who is calling, with a button that stops
 the ringing. A login code that comes by text message is offered by itself, ready to be copied. The panel has the
 notifications and the text messages on one side and what is open on the other. Messages can be written to everybody in its
 address book. Files go both ways, with their progress; those from the phone are among the downloads. What was copied, a link
@@ -292,8 +297,8 @@ the windows of this screen only, open at the bar, and choose by click alone. <kb
 **With a finger** a tap is a click, holding still opens the menu, lists scroll and go on when they are pushed, and islands and apps are dragged along the bar. A tap on a field
 calls the keyboard of Windows, and the panel makes room for it.
 
-**Forty languages.** Sheer follows the language of Windows, or the one you choose under *Settings → General*. Arabic and Persian are laid out from right to left. What
-came from Smooth is translated into all of them. What is new in Sheer is translated into sixteen, and in English in the others.
+**Forty languages.** Sheer is translated into all of them, and follows the language of Windows or the one you choose under *Settings → General*. Arabic and Persian are
+laid out from right to left. What a field shows as an example, such as a sum, an amount to convert or a to-do, can be typed as it stands there.
 
 | | |
 |---|---|

@@ -1,8 +1,11 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar and its mouse pointers come back.
+use smooth_core::date::stamp;
+use smooth_core::release::Version;
 use smooth_platform::{indicator, pointer, taskbar, util, wins};
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
@@ -22,6 +25,34 @@ fn again(code: u32, lived: Duration, fell: u32) -> Option<u32> {
     let crashed = code == PANIC || code >= 0xC000_0000;
     let row = if lived < ROW { fell + 1 } else { 1 };
     (crashed && row < 3).then_some(row)
+}
+
+/// How it has ended each time, the newest last. Whoever finds it gone looks here first: what ends a program from outside leaves nothing
+/// anywhere else.
+const ENDS: &str = "ends.txt";
+/// Add a line to that: who wanted it to end, or what is known if nobody did.
+pub fn note(how: &str) {
+    let file = util::data_dir().join(ENDS);
+    let all = std::fs::read_to_string(&file).unwrap_or_default();
+    let _ = std::fs::write(file, one_more(&all, &format!("{}  {}  {how}", stamp(util::local_now()), Version::own())));
+}
+fn one_more(all: &str, line: &str) -> String {
+    let old: Vec<&str> = all.lines().collect();
+    old[old.len().saturating_sub(49)..].iter().chain([&line]).flat_map(|l| [l, "\n"]).collect()
+}
+/// What there is to say about one that has not said it itself. `None`: it has.
+fn unasked(code: u32, lived: Duration) -> Option<String> {
+    let how = match code {
+        0 if lived.is_zero() => return Some("gone before anybody could look".into()),
+        0 => return None,
+        PANIC => "fell over, see crash.txt".into(),
+        // Whoever signs out or shuts down ends everything like this.
+        0x4001_0004 => "ended with the session".into(),
+        0xC000_0000.. => format!("crashed with {code:#010x}"),
+        _ => format!("ended by another program, or by the user in the Task Manager ({code:#x})"),
+    };
+    let s = lived.as_secs();
+    Some(format!("{how}, after {}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
 }
 
 /// Others that take the place of the taskbar: their file and their name. Two at once would pull at it, and at the keys,
@@ -76,6 +107,15 @@ fn spawn(how: &str, pid: u32, trial: bool, fell: u32) {
 /// ends the old version, and its guard may take that for a crash.
 pub fn sent() -> bool {
     std::env::var_os(FELL).is_some()
+}
+/// Start a copy that has nothing more to do with this process: neither its console nor what Windows puts around everything that it has
+/// started itself. `alone`: nobody is asking for a second one, or for its settings.
+pub fn send(exe: &Path, alone: bool) -> std::io::Result<()> {
+    let mut c = Command::new(exe);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).envs(alone.then_some((FELL, "0")));
+    let flags = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
+    // Not everybody may leave.
+    c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB.0).spawn().or_else(|_| c.creation_flags(flags).spawn()).map(drop)
 }
 /// How often it has fallen, as whoever started this process says.
 fn fell() -> u32 {
@@ -139,6 +179,11 @@ pub fn watch(pid: u32, trial: bool) {
     // Kept until this process ends.
     let _post = unsafe { CreateMutexW(None, true, &post(pid)) };
     let (code, lived) = outlive(pid);
+    if let Some(how) = unasked(code, lived) {
+        note(&how);
+    }
+    // It may have taken the place of another one in the meantime, and then fallen over.
+    util::set_trial(trial && !taskbar::noted());
     let second = Duration::from_secs(1);
     // The next copy may be there already, or come at any time. It looks after all this itself.
     let put_back = || {
@@ -172,7 +217,7 @@ pub fn watch(pid: u32, trial: bool) {
     let (mut tries, mut calm) = (0, 0);
     while tries < 600 && taskbar::hidden() && !running() {
         std::thread::sleep(second);
-        if other().is_some() || calm > 0 && wins::fullscreen(wins::foreground()).is_some() {
+        if other().is_some() || calm > 0 && wins::hides(wins::foreground()).is_some() {
             // Once it is gone it may only be starting again, or make room for a game.
             (tries, calm) = (0, 5);
             continue;
@@ -237,6 +282,24 @@ mod tests {
         assert_eq!(after(PANIC, 86_400, 2), Some(1));
         for code in [0, 1, 2, 0x4001_0004] {
             assert!((0..5).all(|n| after(code, 3600, n).is_none()), "ended on purpose");
+        }
+    }
+    /// Whatever it ends with, there is one line about it: its own if somebody has asked it to, and otherwise that of its guard.
+    #[test]
+    fn no_end_goes_without_a_word() {
+        let codes = (0..300).chain([0x4001_0004, 0xC000_0005, 0xC000_0409, 0xE06D_7363, u32::MAX]);
+        for (code, seconds) in codes.flat_map(|c| [0, 1, 59, 3600, 100_000].map(|s| (c, s))) {
+            let said = unasked(code, Duration::from_secs(seconds));
+            assert_eq!(said.is_none(), code == 0 && seconds > 0, "{code:#x} after {seconds} s");
+            let back = again(code, Duration::from_secs(seconds), 0).is_some();
+            assert_eq!(said.is_some_and(|s| s.starts_with("fell") || s.starts_with("crashed")), back, "{code:#x}: whoever comes back has crashed");
+        }
+        // Only so many are kept, and always the last ones.
+        let mut all = String::new();
+        for n in 1..200 {
+            all = one_more(&all, &format!("end {n}"));
+            assert_eq!(all.lines().count(), n.min(50));
+            assert!(all.ends_with(&format!("end {n}\n")) && all.starts_with(&format!("end {}\n", n.saturating_sub(49).max(1))));
         }
     }
 }

@@ -30,6 +30,8 @@ pub struct Gfx {
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
+    /// Something could not be painted, whether or not somebody has asked how it went.
+    failed: Cell<bool>,
 }
 
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
@@ -57,9 +59,9 @@ pub(crate) fn factory() -> Result<ID2D1Factory1> {
 impl Shared {
     /// See `Gfx::scene`. Without anything to show it on.
     pub fn scene(&self, size: (f32, f32), scale: f32, seen: Rect, draw: impl FnOnce(&mut Painter)) -> Scene {
-        let (from, pieces) = (tally::begin(), RefCell::default());
-        draw(&mut Painter::new(&pieces, self, scale, size, seen));
-        let s = Scene { pieces: pieces.into_inner(), scale };
+        let (from, said) = (tally::begin(), RefCell::default());
+        draw(&mut Painter::new(&said, self, scale, size, seen));
+        let s = Scene { pieces: said.into_inner().pieces, scale };
         tally::look(from, s.pieces());
         s
     }
@@ -76,7 +78,7 @@ impl Gfx {
     fn made(compositor: Compositor, (m, letters): (Machine, Letters)) -> Result<Rc<Gfx>> {
         let surfaces = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&m.device)? };
         let shared = Rc::new(Shared::new(&m.factory, letters)?);
-        Ok(Rc::new(Gfx { compositor, shared, factory: m.factory, device: RefCell::new(m.device), d3d: RefCell::new(m.d3d), surfaces, generation: Cell::new(1) }))
+        Ok(Rc::new(Gfx { compositor, shared, factory: m.factory, device: RefCell::new(m.device), d3d: RefCell::new(m.d3d), surfaces, generation: Cell::new(1), failed: Cell::default() }))
     }
     /// Only what is needed to measure text.
     pub fn fonts() -> Result<Shared> {
@@ -85,25 +87,31 @@ impl Gfx {
     pub fn generation(&self) -> u64 {
         self.generation.get()
     }
+    /// Something could not be painted since this was last asked for.
+    pub fn failed(&self) -> bool {
+        self.failed.take()
+    }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
-        unsafe {
-            if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
-                return false;
-            }
-            let made = (|| -> Result<()> {
-                let d3d = d3d_device()?;
+        unsafe { self.d3d.borrow().GetDeviceRemovedReason() }.is_err() && self.renew()
+    }
+    /// Another device, whatever the one there is says about itself: painting may fail for good on one that is said to be well.
+    /// Returns true when there is one. Everything must be repainted then.
+    pub fn renew(&self) -> bool {
+        let made = (|| -> Result<()> {
+            let d3d = d3d_device()?;
+            unsafe {
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
                 self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
                 *self.d3d.borrow_mut() = d3d;
                 *self.device.borrow_mut() = device;
-                Ok(())
-            })();
-            if made.is_ok() {
-                self.generation.set(self.generation.get() + 1);
             }
-            made.is_ok()
+            Ok(())
+        })();
+        if made.is_ok() {
+            self.generation.set(self.generation.get() + 1);
         }
+        made.is_ok()
     }
     /// Give back memory kept for speed; called when nothing is open.
     pub fn trim(&self) {
@@ -199,6 +207,9 @@ impl Layer {
     }
     /// Show the part of a scene that is `w`×`h` DIPs large and begins `top` pixels down. Only what is not there yet is painted.
     pub fn show(&self, scene: &Scene, top: i32, w: f32, h: f32) -> Result<()> {
+        self.bring(scene, top, w, h).inspect_err(|_| self.gfx.failed.set(true))
+    }
+    fn bring(&self, scene: &Scene, top: i32, w: f32, h: f32) -> Result<()> {
         let (px, was, room) = (((w * scene.scale).ceil().max(1.0) as i32, (h * scene.scale).ceil().max(1.0) as i32), self.size.get(), self.room.get());
         let all = Px::new(0, 0, px.0, px.1);
         let mut slot = self.surface.borrow_mut();
@@ -265,6 +276,10 @@ impl Layer {
     pub fn stale(&self) -> bool {
         self.painted.get() != self.gfx.generation()
     }
+    /// The same is painted on both. For checks.
+    pub fn same(&self, other: &Layer) -> bool {
+        self.size == other.size && *self.marks.borrow() == *other.marks.borrow()
+    }
     /// How many pixels it has.
     pub fn area(&self) -> u64 {
         let (w, h) = self.room.get();
@@ -272,5 +287,52 @@ impl Layer {
     }
     pub fn brush(&self) -> &CompositionSurfaceBrush {
         &self.brush
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_shapes::color::Color;
+    use windows::Win32::System::Com::CoIncrementMTAUsage;
+    use windows::Win32::System::WinRT::*;
+
+    /// Whatever has become of the old one, and whether or not it says so.
+    #[test]
+    fn another_device_paints_everything_again() {
+        // Windows would unload the compositor under other tests that still draw.
+        let _ = unsafe { CoIncrementMTAUsage() };
+        // The compositor wants one on its thread.
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = Gfx::new().unwrap();
+        let mut n = 7_u32;
+        let mut lot = |below: u32| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) % below
+        };
+        let sizes: Vec<(f32, f32)> = (0..24).map(|_| (1.0 + lot(700) as f32, 1.0 + lot(300) as f32)).collect();
+        let layers: Vec<Layer> = sizes.iter().map(|_| gfx.layer().unwrap()).collect();
+        tally::count(true);
+        // How many pixels it takes until all of them are as they should be.
+        let paint = || {
+            tally::take();
+            for (i, (l, (w, h))) in layers.iter().zip(&sizes).enumerate() {
+                l.paint(*w, *h, 1.5, |p| p.fill(rect(0.0, 0.0, *w, *h), 3.0, Color { r: 1.0, g: i as f32 / 24.0, b: 0.0, a: 1.0 })).unwrap();
+            }
+            tally::take().pixels
+        };
+        let all = paint();
+        for _ in 0..3 {
+            assert_eq!(paint(), 0, "nothing has changed");
+            assert!(!gfx.recover() && !layers.iter().any(Layer::stale), "the device is well");
+            assert!(gfx.renew() && layers.iter().all(Layer::stale));
+            assert_eq!(paint(), all);
+        }
+        // This is more than most can paint. Where it does not work that is noticed, even if nobody asks how it went.
+        assert!(!gfx.failed());
+        let long = gfx.layer().unwrap();
+        let fails = long.paint(40_000.0, 10.0, 1.0, |_| {}).is_err();
+        assert_eq!([long.stale(), gfx.failed(), gfx.failed()], [fails, fails, false]);
     }
 }

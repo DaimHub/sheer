@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Bar, Edge, Hide, Island, Perch, Zone};
-use smooth_core::layout::{fit_apps, grow, rows, Item, Placed, Seat};
+use smooth_core::layout::{closes, fit_apps, grow, rows, Item, Placed, Seat};
 use smooth_core::{rect, Between, Rect};
 use std::cmp::Ordering;
 
@@ -41,6 +41,15 @@ fn zone(st: &State, i: Island) -> Option<Zone> {
     }
 }
 
+/// Is an island there only as long as it has something to show?
+fn passing(i: Island) -> bool {
+    matches!(i, Island::Tray | Island::Phone | Island::Discord | Island::Status)
+}
+/// It has nothing to show any more, so it is about to be taken off the bar.
+pub fn over(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> bool {
+    passing(i) && st.edge().turn(bar::size(st, sh, ctx, i)).0 == 0.0
+}
+
 /// Who is on the bar, and how long each of them is. The apps take what the others leave. `open`: an island that has turned into
 /// a panel of that width. Fills in `ctx.apps`.
 fn crew(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<(Island, f32)>) -> Vec<Item<Island>> {
@@ -54,7 +63,7 @@ fn crew(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<(Island, f32)>) -> 
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed, phones are switched off, or nobody
     // talks in Discord. An island that has turned into a panel stays, whatever happens to what it stands for.
-    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Phone | Island::Discord | Island::Status) || i.w > 0.0 || is_open(i.kind));
+    items.retain(|i| !passing(i.kind) || i.w > 0.0 || is_open(i.kind));
     // The sign of Start, or what stands for all apps, and the bin.
     let always = if cfg.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
@@ -168,6 +177,17 @@ pub fn hold(st: &State, ctx: Ctx, places: &mut [(Island, Rect)], i: Island, x: f
     let to = others().filter(|r| r.x > left).map(|r| r.x - GAP).fold(ctx.w - margin, f32::min);
     let dx = (x - new).max((from - left).min(0.0)).min((to - right).max(0.0));
     places.iter_mut().filter(|p| zone(st, p.0) == zone(st, i)).for_each(|p| p.1.x += dx);
+}
+
+/// The point along the bar at which an island closes up when it goes, as a part of its length. `was`: where all of them were, `now`:
+/// where those go who stay.
+pub fn vanishing(st: &State, ctx: Ctx, was: &[(Island, Rect)], now: &[(Island, Rect)], i: Island) -> f32 {
+    let along = |&(kind, r): &(Island, Rect)| {
+        let s = ctx.seat(st.edge(), r);
+        Placed { kind, x: s.at, w: s.len }
+    };
+    let [was, now] = [was, now].map(|v| v.iter().map(along).collect::<Vec<_>>());
+    closes(&was, &now, i, GAP)
 }
 
 /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the island of the date
@@ -309,6 +329,27 @@ mod tests {
         st.cfg.bar.left = vec![Island::Apps];
         st.cfg.bar.right = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Wallpaper, Island::ShowDesktop];
         st.tasks = (0..12).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: true, ..Default::default() }).collect();
+    }
+    /// While the bar comes or goes, just those stay behind that are taken off it.
+    #[test]
+    fn what_is_over_is_not_on_the_bar() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(6000.0, 1080.0);
+        st.cfg.bar.order = Island::ALL.to_vec();
+        st.cfg.status.date_in_bar = false;
+        for (edge, status_bar) in Edge::ALL.iter().flat_map(|e| [(*e, false), (*e, true)]) {
+            (st.cfg.bar.edge, st.cfg.bar.status_bar, ctx.top) = (edge, status_bar, status_bar);
+            for loud in [None, soon()] {
+                st.volume_until = loud;
+                let there = names(&islands(&st, &sh, &mut ctx, None));
+                // An upright bar says how loud it is next to it.
+                let told = loud.is_some() && !edge.upright();
+                assert_eq!(there.contains(&Island::Status), !status_bar || told, "{edge:?}");
+                for i in Island::ALL {
+                    assert_eq!(over(&st, &sh, ctx, *i), !there.contains(i), "{i:?} at {edge:?}");
+                }
+            }
+        }
     }
     #[test]
     fn the_settings_stay_within_reach() {

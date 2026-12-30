@@ -457,7 +457,7 @@ pub fn claude_files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
 
 /// The program is removed and the settings stay: what nobody would miss goes, copies of what is elsewhere and notes of the program to itself.
 pub fn forget(dir: &Path) {
-    for f in ["crash.txt", "update.json", "timer.json"].map(|f| dir.join(f)).into_iter().chain(claude_files(dir).into_iter().map(|f| f.1)) {
+    for f in ["crash.txt", "ends.txt", "update.json", "timer.json"].map(|f| dir.join(f)).into_iter().chain(claude_files(dir).into_iter().map(|f| f.1)) {
         let _ = std::fs::remove_file(f);
     }
     for d in ["calendars", "pointers"] {
@@ -546,7 +546,7 @@ mod tests {
         for d in ["calendars", "pointers"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for f in ["claude.json", "claude-work.json", "crash.txt", "update.json", "calendars/a.ics", "pointers/arrow.cur", "config.toml", "todos.json"] {
+        for f in ["claude.json", "claude-work.json", "crash.txt", "ends.txt", "update.json", "calendars/a.ics", "pointers/arrow.cur", "config.toml", "todos.json"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         forget(&dir);

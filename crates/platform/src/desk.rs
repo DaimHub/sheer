@@ -1,7 +1,9 @@
 //! Where windows are, how they get back there, and what else belongs to that: the screens, the session, the folders
 //! that are open in Explorer.
-use crate::util::{hwnd, text, Monitor};
+use crate::util::{hwnd, id, text, Monitor};
+use crate::wins;
 use smooth_core::desk::Screen;
+use smooth_core::pile;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -11,22 +13,34 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// What Windows says about this session. `T` is what it answers to `what`.
+unsafe fn session<T: Copy>(what: WTS_INFO_CLASS) -> Option<T> {
+    unsafe {
+        let (mut p, mut n) = (PWSTR::null(), 0);
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, what, &mut p, &mut n).ok()?;
+        let v = (!p.is_null() && n as usize >= size_of::<T>()).then(|| (p.0 as *const T).read_unaligned());
+        WTSFreeMemory(p.0 as _);
+        v
+    }
+}
 /// When the user signed in, in seconds since 1970; 0 if Windows does not say.
 pub fn logon() -> i64 {
     /// 1970 on the clock of Windows, which counts tenths of a microsecond.
     const EPOCH: i64 = 116_444_736_000_000_000;
-    unsafe {
-        let (mut p, mut n) = (PWSTR::null(), 0);
-        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut p, &mut n).is_err() || p.is_null() {
-            return 0;
-        }
-        let at = if n as usize >= size_of::<WTSINFOW>() { (p.0 as *const WTSINFOW).read_unaligned().LogonTime } else { 0 };
-        WTSFreeMemory(p.0 as _);
-        if at > EPOCH {
-            (at - EPOCH) / 10_000_000
-        } else {
-            0
-        }
+    let at = unsafe { session::<WTSINFOW>(WTSSessionInfo) }.map_or(0, |i| i.LogonTime);
+    if at > EPOCH {
+        (at - EPOCH) / 10_000_000
+    } else {
+        0
+    }
+}
+/// Has the user locked the screen? Nothing if Windows does not say.
+pub fn locked() -> Option<bool> {
+    let i = unsafe { session::<WTSINFOEXW>(WTSSessionInfoEx) }.filter(|i| i.Level == 1)?;
+    match unsafe { i.Data.WTSInfoExLevel1.SessionFlags } as u32 {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
     }
 }
 /// Windows is about to end the session, and closes one program after another.
@@ -134,16 +148,15 @@ pub fn put(h: isize, to: &Place) -> bool {
         true
     }
 }
-/// Lay them on each other in this order. The first stays where it is, and so do those that are in front of everything
-/// anyway: behind another they would no longer be.
-pub fn stack(order: &[isize]) {
+/// Lay them on each other in this order, unless they already do, which is what this says. The first stays where it is, and
+/// so do those that are in front of everything anyway: behind another they would no longer be. Each is moved by its own
+/// program, and one that takes its time is behind another that has gone somewhere else since. So ask again a moment later, up to
+/// `pile::times` times.
+pub fn stack(order: &[isize]) -> bool {
     let above = |h: HWND| unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 };
-    let shown: Vec<HWND> = order.iter().map(|h| hwnd(*h)).filter(|h| unsafe { IsWindow(Some(*h)).as_bool() && !IsIconic(*h).as_bool() && !above(*h) }).collect();
-    for two in shown.windows(2) {
-        unsafe {
-            let _ = SetWindowPos(two[1], Some(two[0]), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-        }
-    }
+    let shown: Vec<isize> = order.iter().copied().filter(|h| unsafe { IsWindow(Some(hwnd(*h))).as_bool() && !IsIconic(hwnd(*h)).as_bool() && !above(hwnd(*h)) }).collect();
+    let all: Vec<isize> = wins::all().into_iter().map(id).collect();
+    pile::stack(&shown, &all, |h, before| unsafe { SetWindowPos(hwnd(h), Some(hwnd(before)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok() })
 }
 
 /// Is it still there, but on a virtual desktop that is not shown? A store app that was closed looks the same, but it is
@@ -187,13 +200,14 @@ fn from_url(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::{id, monitors, now};
+    use crate::util::{monitors, now};
 
     #[test]
     fn the_user_signed_in_before_now() {
         let at = logon();
         assert!(at >= 0 && at <= now());
         assert_eq!(at, logon(), "it does not change");
+        assert_eq!(locked(), locked());
         assert!(!ending());
     }
     #[test]
@@ -236,6 +250,35 @@ mod tests {
             DestroyWindow(w).unwrap();
             assert_eq!(place(h), None);
             assert!(!put(h, &to) && !elsewhere(h));
+        }
+    }
+    #[test]
+    fn windows_lie_on_each_other_as_they_were() {
+        unsafe {
+            // Beside each other: Wine puts one that comes out from under another in front of it.
+            let open = |n: i32| {
+                let w = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("stack"), WS_POPUP | WS_BORDER | WS_MINIMIZEBOX, 50 + 120 * n, 60, 100, 100, None, None, None, None).unwrap();
+                let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+                w
+            };
+            let all = [0, 1, 2, 3].map(open);
+            let [a, b, c, d] = all.map(id);
+            let order = |v: [isize; 4]| wins::all().into_iter().map(id).filter(|h| v.contains(h)).collect::<Vec<_>>();
+            for to in [[a, b, c, d], [d, b, a, c], [c, d, a, b]] {
+                stack(&to);
+                pump();
+                assert_eq!(order(to), to);
+                assert!(stack(&to), "nothing is left to do");
+            }
+            // One that is in front of everything stays there, and one that is put aside or gone is in nobody's way.
+            SetWindowPos(all[1], Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            let _ = ShowWindow(all[3], SW_SHOWMINNOACTIVE);
+            assert!(!stack(&[a, 1, c, b, d]));
+            pump();
+            assert!(stack(&[a, 1, c, b, d]));
+            let is = order([a, b, c, d]);
+            assert!(is[0] == b && is.iter().position(|h| *h == a) < is.iter().position(|h| *h == c), "{is:?}");
+            all.into_iter().for_each(|w| DestroyWindow(w).unwrap());
         }
     }
     /// What was asked for in passing happens when the window looks at its messages.

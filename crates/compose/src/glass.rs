@@ -75,6 +75,8 @@ pub struct Glass {
     /// Not clipped; its origin is the overlay's origin too.
     pub above: ContainerVisual,
     anchor: Cell<(f32, f32)>,
+    /// Where on it the point is that it shrinks and grows around, in parts of its width and its height.
+    pivot: Cell<(f32, f32)>,
     values: RefCell<[Animated; 5]>,
     visible: Cell<bool>,
     pressed: Cell<bool>,
@@ -93,7 +95,7 @@ impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
         let c = &gfx.compositor;
         let props = c.CreatePropertySet()?;
-        for n in NAMES.iter().chain(&[h!("ax"), h!("ay")]) {
+        for n in NAMES.iter().chain(&[h!("ax"), h!("ay"), h!("mx"), h!("my")]) {
             props.InsertScalar(n, 0.0)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
@@ -113,6 +115,7 @@ impl Glass {
         geo.StartAnimation(h!("CornerRadius"), &radius)?;
 
         let root = c.CreateContainerVisual()?;
+        root.StartAnimation(h!("CenterPoint"), &expr(h!("Vector3(g.px + g.mx, g.py + g.my, 0)"))?)?;
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
@@ -156,6 +159,7 @@ impl Glass {
             content,
             above,
             anchor: Cell::new((0.0, 0.0)),
+            pivot: Cell::new((0.5, 0.5)),
             values: RefCell::new([Animated::new(0.0); 5]),
             visible: Cell::new(false),
             pressed: Cell::new(false),
@@ -306,7 +310,7 @@ impl Glass {
             if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
                 continue;
             }
-            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
+            drive(&self.props, NAMES[i], a, target[i], spring, now)?;
         }
         Ok(())
     }
@@ -317,7 +321,7 @@ impl Glass {
         for (a, name) in self.values.borrow_mut().iter_mut().zip(NAMES) {
             if a.settled(now) {
                 let to = a.target();
-                drive(&self.gfx.compositor, &self.props, name, a, to, None, now)?;
+                drive(&self.props, name, a, to, None, now)?;
             }
         }
         Ok(())
@@ -370,13 +374,21 @@ impl Glass {
         let parts: [Visual; 3] = [self.backdrop.cast()?, self.tints[self.front.get()].cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
     }
-    /// Give way a little under the finger.
+    /// Whatever makes all of it smaller begins with this. The point it shrinks around is counted from the resting point, so that it
+    /// goes wherever the glass goes. Without it that would be a corner of the screen, and the glass would fly there.
+    fn hold(&self) -> Result<()> {
+        let (r, (ax, ay), (x, y)) = (self.target().rect, self.anchor.get(), self.pivot.get());
+        self.props.InsertScalar(h!("mx"), r.w * (x - ax))?;
+        self.props.InsertScalar(h!("my"), r.h * (y - ay))
+    }
+    /// Give way a little under the finger. Let go, it comes back around the same point, even if it has begun to grow.
     pub fn press(&self, down: bool, on: Option<Spring>) -> Result<()> {
         if self.pressed.replace(down) == down {
             return Ok(());
         }
-        let r = self.target().rect;
-        self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
+        if down {
+            self.hold()?;
+        }
         scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by so many pixels; none to lie down again.
@@ -405,16 +417,33 @@ impl Glass {
         if time.is_zero() {
             return Ok(());
         }
-        self.root.SetCenterPoint(Vector3 { X: at.0, Y: at.1, Z: 0.0 })?;
+        let r = self.target().rect;
+        self.pivot.set(((at.0 - r.x) / r.w.max(1.0), (at.1 - r.y) / r.h.max(1.0)));
+        self.hold()?;
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
         scale(&self.root, Some(small), 1.0, on, Duration::ZERO)
     }
+    /// Fade out and shrink to `small` of its size, around the point it came from, or else its middle.
     pub fn pop_out(&self, small: f32, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();
         }
+        self.hold()?;
         self.fade_out(time)?;
         zoom(&self.root, None, small, time)
+    }
+    /// Close up to `w`×`h`, one of which is nothing, around the resting point. Its ends stay round on the way. Only the narrow rest
+    /// of it fades, and it is gone when `time` is over.
+    pub fn vanish(&self, (w, h): (f32, f32), on: Option<Spring>, time: Duration) -> Result<()> {
+        if on.is_none() || time.is_zero() || !self.visible() {
+            return self.hide();
+        }
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + time));
+        let (s, (ax, ay)) = (self.target(), self.anchor.get());
+        let r = s.rect;
+        self.move_to(Shape { rect: rect(r.x + (r.w - w) * ax, r.y + (r.h - h) * ay, w, h), ..s }, on)?;
+        fade_late(&self.root, 0.0, time.mul_f32(0.45), time.mul_f32(0.55))
     }
     /// Appear in place. On its way out it turns around where it is.
     pub fn fade_in(&self, time: Duration) -> Result<()> {
@@ -473,17 +502,28 @@ impl Glass {
 }
 
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
-pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
-    let from = a.value(now);
-    let v = a.go(now, target, spring);
+pub fn drive(props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    drive_after(props, name, a, target, spring, Duration::ZERO, now)
+}
+/// The same `after` a while. Until then it stands still where it is.
+pub fn drive_after(props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, after: Duration, now: Instant) -> Result<()> {
+    let (from, start) = (a.value(now), now + after);
+    if !after.is_zero() {
+        a.set(from);
+    }
+    let v = a.go(start, target, spring);
     match spring {
-        Some(s) if !a.settled(now) => {
-            let x = c.CreateSpringScalarAnimation()?;
+        Some(s) if !a.settled(start) => {
+            let x = props.Compositor()?.CreateSpringScalarAnimation()?;
             x.SetDampingRatio(s.zeta)?;
             x.SetPeriod(span(s.period()))?;
             x.SetInitialValue(&single(from)?)?;
             x.SetInitialVelocity(v)?;
             x.SetFinalValue(&single(target)?)?;
+            if !after.is_zero() {
+                x.SetDelayTime(span(after))?;
+                x.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
             props.StartAnimation(name, &x)
         }
         _ => {
@@ -583,4 +623,80 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_shapes::rect;
+    use windows::Win32::System::Com::CoIncrementMTAUsage;
+    use windows::Win32::System::WinRT::*;
+
+    /// What is made smaller stays where it is, however it has come and wherever it has been since.
+    #[test]
+    fn it_shrinks_where_it_is() {
+        // Windows would unload the compositor under other tests that still draw.
+        let _ = unsafe { CoIncrementMTAUsage() };
+        // The compositor wants one on its thread.
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = Gfx::new().unwrap();
+        let shape = |x, y, w, h| Shape { rect: rect(x, y, w, h), radius: 20.0 };
+        let (time, spring) = (Duration::from_millis(140), Some(Spring::new(15.0, 0.78)));
+        // The point around which it shrinks, as the compositor has it.
+        let around = |g: &Glass| {
+            let far = |name: &HSTRING| {
+                let mut v = f32::NAN;
+                g.props.TryGetScalar(name, &mut v).unwrap();
+                v
+            };
+            let v = g.values.borrow();
+            (v[0].target() + far(h!("mx")), v[1].target() + far(h!("my")))
+        };
+        for (ax, ay) in [(0.5, 1.0), (0.5, 0.0), (0.0, 0.5), (1.0, 0.5), (0.5, 0.5), (0.0, 0.0)] {
+            let glass = || {
+                let g = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
+                g.set_anchor(ax, ay).unwrap();
+                g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), None).unwrap();
+                g
+            };
+            // It was simply there, and others have made room since.
+            let g = glass();
+            g.show().unwrap();
+            g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), spring).unwrap();
+            g.pop_out(0.6, time).unwrap();
+            assert_eq!(around(&g), (1100.0, 1048.0), "{ax} {ay}");
+            // An island closes up in one direction only. Its height stays, and so does the point it closes up around.
+            let g = glass();
+            g.show().unwrap();
+            g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), None).unwrap();
+            let start = Instant::now();
+            g.vanish((0.0, 40.0), Some(Spring::new(19.0, 1.0)), time).unwrap();
+            let mut was = 200.5;
+            for ms in [0, 30, 80, 150, 400, 3000] {
+                let r = g.shape(start + Duration::from_millis(ms)).rect;
+                assert!((r.y, r.h) == (1028.0, 40.0) && (r.x + r.w * ax - 1000.0 - 200.0 * ax).abs() < 0.01, "{ax} {ay}: {r:?}");
+                assert!(r.w >= 0.0 && r.w < was, "{ax} {ay}: {r:?} after {was}");
+                was = r.w;
+            }
+            assert!(was < 0.1 && g.leaving(), "{was}");
+            // It has been a panel, and somebody pressed it as such.
+            let g = glass();
+            g.show().unwrap();
+            g.move_to(shape(900.0, 668.0, 400.0, 400.0), spring).unwrap();
+            g.press(true, spring).unwrap();
+            assert_eq!(around(&g), (1100.0, 868.0), "{ax} {ay}");
+            g.press(false, spring).unwrap();
+            g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), spring).unwrap();
+            g.pop_out(0.6, time).unwrap();
+            assert_eq!(around(&g), (1142.0, 1048.0), "{ax} {ay}");
+            // A tip goes back into its button, even if that is another one by now.
+            let g = glass();
+            g.pop_in((1142.0, 1068.0), 0.8, spring, time).unwrap();
+            assert_eq!(around(&g), (1142.0, 1068.0), "{ax} {ay}");
+            g.move_to(shape(400.0, 1028.0, 80.0, 40.0), spring).unwrap();
+            g.pop_out(0.9, time).unwrap();
+            assert_eq!(around(&g), (440.0, 1068.0), "{ax} {ay}");
+        }
+    }
 }

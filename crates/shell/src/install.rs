@@ -1,21 +1,23 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
 use crate::claude::HOOK;
-use crate::win::{call, Call};
+use crate::guard;
+use crate::win::{self, call, Call};
 use smooth_core::i18n::{pair, tr};
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, pointer, taskbar, util};
+use smooth_platform::{apps, pointer, signin, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -32,35 +34,106 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
-/// What Windows runs at its start.
-fn start_line() -> String {
-    format!("\"{}\"", exe().display())
+/// The word by which this program knows that Windows has started it from its list.
+pub const LISTED: &str = "listed";
+/// Started by the task, see `schedule`.
+pub const SIGNED_IN: &str = "--signed-in";
+
+/// What stands in that list. Up to 1.2.0 a word it did not know was a mistake, but an empty one the same as none: whoever goes back to one
+/// of those still has it started.
+fn start_line(exe: &Path) -> String {
+    format!("\"{}\" \"\" {LISTED}", exe.display())
 }
-/// Whether what stands there still starts something.
-fn starts(entry: &str) -> bool {
+/// What an entry of the list starts, if that is still there.
+fn starts(entry: &str) -> Option<PathBuf> {
     let there = |p: &str| Path::new(p).is_file();
-    there(&smooth_core::removal::split(entry, there).0)
+    Some(smooth_core::removal::split(entry, there).0).filter(|p| there(p)).map(PathBuf::from)
+}
+/// Which copy Windows starts, if any.
+fn started() -> Option<PathBuf> {
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    util::reg_text(HKEY_CURRENT_USER, RUN, APP).filter(|_| !off).and_then(|e| starts(&e))
 }
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
+    started().is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
+    let done = list(on);
+    schedule(Duration::ZERO);
+    done
+}
+fn list(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &start_line())
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &start_line(&exe()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
 }
 
+/// Windows comes to its list only once Explorer has been at rest for a while, and then takes one program after the other. Who comes last
+/// may be there half a minute after the taskbar that it is to replace. A task begins in the second in which somebody signs in. But it may
+/// be forbidden, and Windows leaves one out now and then. So the list stays what counts: it says whether this program starts at all, where
+/// everybody looks for that, and it starts this program if the task has not.
+///
+/// In `after`, as it takes the service that keeps the tasks a moment to answer.
+fn schedule(after: Duration) {
+    // Windows would start one with a folder of its own without that folder.
+    if std::env::var_os("SHEER_HOME").is_none() {
+        util::thread("schedule", move || {
+            std::thread::sleep(after);
+            scheduled();
+        });
+    }
+}
+fn scheduled() {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_started() {
+        let _ = signin::remove(APP);
+        return;
+    }
+    let want = signin::Task { program: exe().display().to_string(), arguments: SIGNED_IN.into(), on: true };
+    // Whoever has switched it off among the tasks of Windows has a reason for it.
+    if signin::get(APP).is_none_or(|t| t.on && t != want) {
+        let _ = signin::set(APP, &want, tr("Open Sheer when Windows starts"));
+    }
+}
+/// Whether it is this copy that Windows starts.
+fn is_started() -> bool {
+    started().is_some_and(|e| e.as_os_str().eq_ignore_ascii_case(exe()))
+}
+/// The task has started this one. It starts the copy that stays once there is a taskbar to replace, and ends: what a task starts belongs
+/// to it, and all that this program starts later would as well.
+pub fn signed_in() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if !is_started() {
+        // Switched off in the Task Manager, or replaced by another copy, while nobody was there to see it.
+        return scheduled();
+    }
+    let since = Instant::now();
+    while !win::there() {
+        if taskbar::ready() {
+            let _ = guard::send(&exe(), true);
+            return;
+        }
+        // Something is not as usual. The list comes later, when everything has calmed down.
+        if since.elapsed() > Duration::from_secs(60) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// This copy may have been moved, or have taken over from one with another name. Whatever the user has set up to call that one calls
 /// this one from now on: Windows at the next start, and Claude Code if the file it knows is gone.
 pub fn stay() {
-    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|s| !s.eq_ignore_ascii_case(&start_line())) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &start_line());
+    let line = start_line(&exe());
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|s| !s.eq_ignore_ascii_case(&line)) {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &line);
     }
+    schedule(Duration::from_secs(10));
     if let Ok(mut m) = read_settings() {
         if mend(&mut m) {
             let _ = write_settings(m);
@@ -168,11 +241,9 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &start_line(&to))?;
         }
-        let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
-        let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
-        spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map_err(wrong)?;
+        guard::send(&to, false).map_err(wrong)?;
     }
     Ok(())
 }
@@ -180,7 +251,7 @@ pub fn install() -> Done {
 /// After an update: Windows starts this one from now on, if it does so at all, and shows its version in *Installed apps*.
 pub fn refresh() {
     if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &start_line(&exe()));
     }
     let to = home().join("sheer.exe");
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
@@ -199,7 +270,7 @@ pub fn uninstall() -> Done {
     }
     let to = home().join("sheer.exe");
     if let Some(pid) = call(Call::Quit) {
-        crate::guard::ended(pid, Duration::from_secs(10));
+        guard::ended(pid, Duration::from_secs(10));
     }
     pointer::restore();
     taskbar::restore();
@@ -209,7 +280,9 @@ pub fn uninstall() -> Done {
             let _ = std::fs::remove_file(f);
         }
     }
-    set_autostart(false)?;
+    list(false)?;
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    scheduled();
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
@@ -503,7 +576,7 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, hook, hooked, inherit_from, mend, mend_if, named, starts, unhook, Settings, FLAG, MOMENTS};
+    use super::{copy, hook, hooked, inherit_from, mend, mend_if, named, start_line, starts, unhook, Settings, FLAG, MOMENTS};
     use std::path::Path;
 
     #[test]
@@ -529,9 +602,11 @@ mod tests {
     #[test]
     fn notices_that_the_copy_to_start_is_gone() {
         let here = std::env::current_exe().unwrap().display().to_string();
-        assert!(starts(&format!("\"{here}\"")) && starts(&here) && starts(&format!("\"{here}\" --later")));
-        for gone in [format!("\"{here}.gone.exe\""), String::new(), r#""C:\Nowhere\sheer.exe"#.into()] {
-            assert!(!starts(&gone), "{gone}");
+        for there in [format!("\"{here}\""), here.clone(), format!("\"{here}\" --later"), start_line(Path::new(&here))] {
+            assert_eq!(starts(&there).as_deref(), Some(Path::new(&here)), "{there}");
+        }
+        for gone in [format!("\"{here}.gone.exe\""), String::new(), r#""C:\Nowhere\sheer.exe"#.into(), start_line(Path::new(r"C:\Nowhere\sheer.exe"))] {
+            assert_eq!(starts(&gone), None, "{gone}");
         }
     }
     #[test]

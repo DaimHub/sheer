@@ -78,6 +78,11 @@ impl Glide {
             self.send(h, Order::Stop(h));
         }
     }
+    /// Everybody stays where they are.
+    pub fn halt(&mut self) {
+        let all: Vec<isize> = self.under.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect();
+        all.into_iter().for_each(|h| self.stop(h));
+    }
     /// Let everybody arrive, and wait for that, but not for long.
     pub fn land(&mut self) {
         let Some(tx) = &self.to else { return };
@@ -357,6 +362,13 @@ mod tests {
             g.land();
             wait(&g);
             assert_eq!(whole(h), Some([400, 60, 300, 300]));
+            // Or it is stopped, and stays where it is.
+            assert!(g.go(h, [60, 60, 300, 300], Some(Spring::new(1.0, 1.0))));
+            wait_a_little(w);
+            g.halt();
+            wait(&g);
+            let is = whole(h).unwrap();
+            assert!(!g.moves(h) && is[0] > 60 && is[0] <= 400, "{is:?}");
             // One that goes away on the way.
             assert!(g.go(h, [60, 60, 300, 300], Some(SPRING)));
             DestroyWindow(w).unwrap();

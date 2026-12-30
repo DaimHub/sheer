@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+use windows::core::w;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostThreadMessageW, WM_QUIT};
 
 /// It has its own folder for its data, and leaves the keys and the taskbar alone.
 fn sheer(home: &Path, args: &[&str]) -> Child {
@@ -27,7 +30,20 @@ fn painting_ends_well() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
-/// Whoever quits it wants it gone. Its guard starts it again after a crash, and a crash at the very end is one too.
+/// The thread that has its windows.
+fn thread(pid: u32) -> u32 {
+    let mut last = None;
+    loop {
+        last = Some(unsafe { FindWindowExW(None, last, w!("SheerShellHost"), None) }.expect("it hears about the system"));
+        let mut owner = 0;
+        let thread = unsafe { GetWindowThreadProcessId(last.unwrap(), Some(&mut owner)) };
+        if owner == pid {
+            return thread;
+        }
+    }
+}
+/// Whoever quits it wants it gone. Its guard starts it again after a crash, and a crash at the very end is one too. Nobody else ends it
+/// without a word.
 #[test]
 fn quitting_ends_well() {
     let dir = folder("quits");
@@ -35,6 +51,13 @@ fn quitting_ends_well() {
     let since = Instant::now();
     // Not before it has painted something.
     std::thread::sleep(Duration::from_secs(8));
+    for _ in 0..3 {
+        // Any program can send this to any thread, and may mean another one.
+        unsafe { PostThreadMessageW(thread(it.id()), WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(it.try_wait().unwrap().is_none(), "it was not asked");
+    }
+    assert!(!dir.join("ends.txt").exists());
     let end = loop {
         if let Some(end) = it.try_wait().unwrap() {
             break end;
@@ -44,5 +67,7 @@ fn quitting_ends_well() {
         std::thread::sleep(Duration::from_millis(500));
     };
     assert_eq!(end.code(), Some(0), "{end}");
+    let said = std::fs::read_to_string(dir.join("ends.txt")).unwrap();
+    assert!(said.lines().count() == 1 && said.contains("asked to by another copy"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }

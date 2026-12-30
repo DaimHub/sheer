@@ -45,7 +45,7 @@ fn lane(st: &State) -> (f32, f32) {
 }
 fn flow<'u, 'a, 'p>(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, c: Palette, (x, y): (f32, f32)) -> Flow<'u, 'a, 'p> {
     let (top, h) = lane(st);
-    Flow { ui, sh, c, x, y: y + top, h, down: false, k: size(st), air: if has_isles(st) { PART } else { bar::PART }, reach: (0.0, 0.0) }
+    Flow { ui, sh, c, x, y: y + top, h, down: false, k: size(st), air: if has_isles(st) { PART } else { bar::PART } }
 }
 fn ends(st: &State, ctx: Ctx) -> (f32, f32) {
     let end = if has_isles(st) { air(st) + 2.0 + AIR } else { END };
@@ -169,15 +169,19 @@ pub fn draw(ui: &mut Ui) {
             ui.holds("new", 1.0);
             continue;
         }
-        let x = ui.ease(("at", l.side), l.x - to) + now;
+        let x = left + ui.ease(("at", l.side), l.x - to) + now;
         ui.p.shows = ui.ease_from("new", 0.0, 1.0).clamp(0.0, 1.0);
-        let mut f = flow(Some(ui), sh, st, c, (left + x, top));
-        // At the end of an island its light goes as far as that.
-        let at_end = |s: Option<&Stands>| if s.is_some_and(|s| s.sign == l.sign) { AIR - 2.0 } else { 0.0 };
-        if let Some(all) = on.iter().find(|v| v.iter().any(|s| s.sign == l.sign)) {
-            f.reach = (at_end(all.first()), at_end(all.last()));
-        }
+        let below = ui.out.spots.len();
+        let mut f = flow(Some(ui), sh, st, c, (x, top));
         draw_sign(&mut f, st, ctx, l.sign, l.w);
+        // What stands at the end of an island lights up as far as that. A sign can be several things next to each other.
+        let end = f.x;
+        let Some(all) = on.iter().find(|v| v.iter().any(|s| s.sign == l.sign)) else { continue };
+        let more = |s: Option<&Stands>, at_end: bool| if at_end && s.is_some_and(|s| s.sign == l.sign) { AIR - 2.0 } else { 0.0 };
+        for s in &mut ui.out.spots[below..] {
+            let (before, after) = (more(all.first(), s.r.x < x + 0.5), more(all.last(), s.r.right() > end - 0.5));
+            s.r = rect(s.r.x - before, s.r.y, s.r.w + before + after, s.r.h);
+        }
     }
     ui.p.shows = 1.0;
     let Some((sign, _, x)) = held else { return };
@@ -203,9 +207,10 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
     match sign {
         Sign::Mark => {
             // It fills a good half of that.
-            let (s, lit) = ((27.0 * k).min(f.h * 0.94), f.lit(rect(f.x, f.y, 0.0, f.h)));
-            f.add(s + 5.0 * k, |ui, r| {
-                ui.spot(rect(lit.x, lit.y, r.w + lit.w, lit.h), smooth_core::APP, lit.h / 2.0, Act::Open(What::Menu(Menu::Bar)));
+            let s = (27.0 * k).min(f.h * 0.94);
+            let lit = f.lit(rect(f.x, f.y, s + 5.0 * k, f.h));
+            f.add(lit.w, |ui, r| {
+                ui.spot(lit, smooth_core::APP, lit.h / 2.0, Act::Open(What::Menu(Menu::Bar)));
                 draw_sprite(ui.p, &ui.c, &bar::start(st), r.center(s, s));
             });
         }
@@ -321,16 +326,16 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
             let p = st.phone.ready();
             let news = p.map_or(0, super::phone::news);
             bar::chunk(f, tr("Phone"), bar::detail(st, Island::Phone), Act::Phone(OnPhone::Show), |f| {
-                f.icon(g::PHONE, 13.5, if p.is_some() { c.text } else { c.faint });
-                if let Some(b) = p.and_then(|p| p.battery) {
-                    f.gap(4.0);
-                    f.text(&super::phone::charge(b), 13.0, 600, if super::phone::low(b) { c.bad } else { c.text });
-                }
+                // As the house becomes a bell: what is new comes first.
+                let (lit, quiet) = if news > 0 { (c.accent, c.dim) } else { (c.text, c.text) };
+                f.icon(super::phone::sign(p), 13.5, if p.is_some() { lit } else { c.faint });
                 if news > 0 {
-                    f.gap(6.0);
-                    f.icon(g::BELL, 12.5, c.accent);
-                    f.gap(3.0);
+                    f.gap(5.0);
                     f.text(&super::mail::count(news), 13.0, 600, c.text);
+                }
+                if let Some(b) = p.and_then(|p| p.battery) {
+                    f.gap(if news > 0 { 7.0 } else { 4.0 });
+                    f.text(&super::phone::charge(b), 13.0, 600, if super::phone::low(b) { c.bad } else { quiet });
                 }
             });
         }
@@ -361,7 +366,8 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
         }
         Sign::Tray => {
             for i in st.tray_pins() {
-                f.add(24.0 * k, |ui, r| super::quick::tray_icon(ui, i, r.center(24.0 * k, r.h.min(24.0 * k))));
+                let lit = f.lit(rect(f.x, f.y, 24.0 * k, f.h));
+                f.add(lit.w, |ui, _| super::quick::tray_icon(ui, i, lit, lit.h / 2.0));
             }
         }
         Sign::Home => bar::way_home(f, st, None),

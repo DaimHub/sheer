@@ -59,6 +59,15 @@ impl Carrier {
         scale(&self.visual, None, to.scale, on, after)?;
         fade_late(&self.visual, 0.0, time, after)
     }
+    /// Put it once more where it belongs, wherever it has got to.
+    pub fn settle(&self) -> Result<()> {
+        match self.gone.get() {
+            None => self.enter(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, Duration::ZERO, Duration::ZERO),
+            Some(t) if t <= Instant::now() => fade(&self.visual, None, 0.0, Duration::ZERO, Duration::ZERO),
+            // It is still on its way out.
+            Some(_) => Ok(()),
+        }
+    }
 }
 
 /// Leave the ground and land again, squashed a little on both occasions. `to`: how far it gets, in one of the four

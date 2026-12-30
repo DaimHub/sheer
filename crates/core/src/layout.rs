@@ -190,6 +190,34 @@ pub fn make_room<K: Copy + PartialEq>(row: &[Placed<K>], new: Placed<K>, width: 
     out
 }
 
+/// Where the others meet when one island of a bar goes, as a part of its width: in a row in the middle they come from both sides, at
+/// an end of the screen from one. Who shrinks to nothing around that point is passed over by nobody. `row` is how they stood
+/// before, and `new` where those go who stay.
+pub fn closes<K: Copy + PartialEq>(row: &[Placed<K>], new: &[Placed<K>], who: K, gap: f32) -> f32 {
+    let Some(at) = row.iter().position(|p| p.kind == who) else { return 0.5 };
+    let p = row[at];
+    // The next one that stays, whoever goes as well. One of another row does not count.
+    let next = |others: &mut dyn Iterator<Item = &Placed<K>>| {
+        let mut last = p;
+        for q in others {
+            let (a, b) = if q.x < last.x { (*q, last) } else { (last, *q) };
+            if b.x - a.x - a.w > gap + 1.0 {
+                return None;
+            }
+            if let Some(n) = new.iter().find(|n| n.kind == q.kind) {
+                return Some(if q.x < p.x { n.x + n.w + gap / 2.0 } else { n.x - gap / 2.0 });
+            }
+            last = *q;
+        }
+        None
+    };
+    let x = match (next(&mut row[..at].iter().rev()), next(&mut row[at + 1..].iter())) {
+        (Some(a), Some(b)) => (a + b) / 2.0,
+        (a, b) => a.or(b).unwrap_or(p.x + p.w / 2.0),
+    };
+    ((x - p.x) / p.w.max(1.0)).clamp(0.0, 1.0)
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -464,6 +492,37 @@ mod tests {
                 assert!(p.len() == 4 && p[0].x >= 8.0 && p[3].x + p[3].w <= w as f32 - 8.0 && p.windows(2).all(|p| p[1].x - p[0].x - p[0].w >= 8.0), "{p:?} on {w}");
             }
         }
+    }
+    #[test]
+    fn who_goes_shrinks_to_where_the_others_meet() {
+        let v = [vec![it('d', 100.0), it('t', 60.0)], vec![it('p', 200.0), it('a', 300.0), it('c', 40.0), it('s', 308.0)], vec![it('x', 90.0), it('y', 140.0)]];
+        let without = |gone: &str| {
+            let [l, m, r] = v.each_ref().map(|v| v.iter().filter(|i| !gone.contains(i.kind)).copied().collect::<Vec<_>>());
+            rows([&l, &m, &r], 1920.0, 8.0, 8.0)
+        };
+        let was = without("");
+        let to = |gone: &str, who: char| closes(&was, &without(gone), who, 8.0);
+        for w in &was {
+            let (new, at) = (without(&w.kind.to_string()), to(&w.kind.to_string(), w.kind));
+            // The rows at the ends stay there, so all of the way is on one side.
+            let want = [0.0, 0.5, 1.0][v.iter().position(|v| v.iter().any(|i| i.kind == w.kind)).unwrap()];
+            assert!((at - want).abs() < 0.02, "{} at {at}", w.kind);
+            for done in [0.0, 0.2, 0.5, 0.9, 1.0] {
+                let (from, to) = (w.x + w.w * at * done, w.x + w.w * (1.0 - (1.0 - at) * done));
+                for n in &new {
+                    let old = was.iter().find(|p| p.kind == n.kind).unwrap().x;
+                    let x = old + (n.x - old) * done;
+                    assert!(x + n.w <= from + 0.1 || x >= to - 0.1, "{} lies on {} at {done}", n.kind, w.kind);
+                }
+            }
+        }
+        // Two next to each other go to the middle of both.
+        assert!((to("ac", 'a') - 174.0 / 300.0).abs() < 0.01 && to("ac", 'c') == 0.0);
+        // Nobody is left who could meet, or it was not there at all.
+        assert_eq!((to("pacs", 's'), to("", 'z')), (0.5, 0.5));
+        // Counted from the right, as where one reads that way.
+        let turned = |v: Vec<Placed<char>>| v.into_iter().map(|p| Placed { x: 1920.0 - p.x - p.w, ..p }).collect::<Vec<_>>();
+        assert_eq!((closes(&turned(was.clone()), &turned(without("t")), 't', 8.0), closes(&turned(was.clone()), &turned(without("x")), 'x', 8.0)), (1.0, 0.0));
     }
     #[test]
     fn what_grows_stays_on_the_screen() {

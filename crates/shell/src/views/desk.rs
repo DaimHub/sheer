@@ -285,6 +285,7 @@ fn spot(ui: &mut Ui, r: Rect, i: usize, w: &Seat, on: bool, busy: bool) {
     let act = if busy { Act::None } else { Act::Desk(OnDesk::Pick(i)) };
     let name = ui.st.app_name(&w.app);
     let s = ui.spot(r, &name, 5.0, act);
+    s.glow = s.glow.filter(|_| !busy);
     s.role = Role::Toggle(on);
     s.tip = Some(if w.title.is_empty() { name } else { w.title.clone() });
 }

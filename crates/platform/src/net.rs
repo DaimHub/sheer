@@ -149,6 +149,8 @@ pub struct Watch {
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
+    /// The same after standby, when what was listened to may be gone and have come back as something new.
+    Anew,
     /// Look around for Wi-Fi networks.
     Scan,
     Scanned(Instant),
@@ -196,6 +198,31 @@ fn is(r: &Radio, kind: RadioKind) -> bool {
 /// Each with whether it is off.
 fn resting(all: &[Radio]) -> Vec<(String, bool)> {
     all.iter().map(|r| (r.Name().unwrap_or_default().to_string(), !sends(r))).collect()
+}
+
+/// The radios that tell when they are switched on or off, and what they are called.
+#[derive(Default)]
+struct Heard {
+    names: Vec<String>,
+    /// The event dies with the object.
+    _kept: Vec<Radio>,
+}
+impl Heard {
+    /// One may come later, as they do right after signing in, or be plugged in at any time.
+    fn follow(&mut self, all: &[Radio], tx: &Sender<Cmd>) {
+        let names: Vec<String> = resting(all).into_iter().map(|r| r.0).collect();
+        if self.names == names {
+            return;
+        }
+        for r in all {
+            let send = tx.clone();
+            let _ = r.StateChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = send.send(Cmd::Refresh);
+                Ok(())
+            }));
+        }
+        *self = Heard { names, _kept: all.to_vec() };
+    }
 }
 
 /// Where Windows keeps the airplane mode. There is no function that tells it.
@@ -536,15 +563,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
             let _ = send.send(Cmd::Refresh);
             Ok(())
         }));
-        for r in radios() {
-            let send = own.clone();
-            let _ = r.StateChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = send.send(Cmd::Refresh);
-                Ok(())
-            }));
-            // Keep it: the event dies with the object.
-            std::mem::forget(r);
-        }
+        let mut heard = Heard::default();
         watch_airplane(own.clone());
         let mut hush = Hush::default();
         let mut flight = false;
@@ -561,6 +580,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
             let mut devices = matches!(cmd, Cmd::Devices);
             net.switched += matches!(cmd, Cmd::WifiPower(_) | Cmd::BluetoothPower(_) | Cmd::Airplane(_) | Cmd::Hotspot(_)) as u32;
             match cmd {
+                Cmd::Anew => heard = Heard::default(),
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
                     if let Some(done) = pending.take_if(|s| s.notice.until == until) {
@@ -683,6 +703,7 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
             }
             status(&mut net);
             let all = radios();
+            heard.follow(&all, &own);
             let on = |k| all.iter().find(|r| is(r, k)).map(sends);
             (net.wifi, net.bluetooth, net.airplane) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth), out(&resting(&all)));
             net.flight = flight && net.airplane == Some(true) || crate::util::reg_u32(HKEY_LOCAL_MACHINE, AIRPLANE, "") == Some(1);

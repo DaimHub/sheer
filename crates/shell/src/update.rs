@@ -115,16 +115,34 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
 fn swap(exe: &Path, was: &Path, running: u32, version: &str, trial: bool) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
     make_room(&old, Duration::from_secs(30), which);
-    // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(was, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, was))));
-    swapped.map_err(|e| format!("{} {e}", tr("Sheer cannot change its own file:")))?;
+    trade([was, &old], [&new, exe], patiently).map_err(|e| format!("{} {e}", tr("Sheer cannot change its own file:")))?;
     let mut c = Command::new(&old);
     c.args(["--handover", &running.to_string(), version]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
-        let _ = std::fs::rename(exe, &new);
-        let _ = std::fs::rename(&old, was);
+        let _ = trade([exe, &new], [&old, was], patiently);
         e.to_string()
     })
+}
+/// One program goes from its place, and then another one comes to its own. Windows starts what has the name it knows, so that name
+/// must never be left without a program: if the second cannot come, the first is back where it was.
+fn trade([was, aside]: [&Path; 2], [next, to]: [&Path; 2], mut go: impl FnMut(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    go(was, aside)?;
+    go(next, to).inspect_err(|_| {
+        if go(aside, was).is_err() {
+            // What cannot be moved can still be read.
+            let _ = std::fs::copy(aside, was);
+        }
+    })
+}
+/// Windows lets a program that is running be renamed, but not overwritten. Whoever looks for viruses may hold it for a moment.
+fn patiently(from: &Path, to: &Path) -> std::io::Result<()> {
+    let since = Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(_) if from.exists() && since.elapsed() < Duration::from_secs(3) => std::thread::sleep(Duration::from_millis(100)),
+            done => return done,
+        }
+    }
 }
 
 /// Which one of ours it is, by what it answers to `--version`.
@@ -211,6 +229,8 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if !guard::ended(pid, Duration::from_secs(20)) {
         smooth_platform::wins::end(pid);
+        // The new one would find it still there, and leave again.
+        guard::ended(pid, Duration::from_secs(10));
     }
     let me = exe();
     // sheer.old.exe → sheer.exe
@@ -218,13 +238,14 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if exe == me {
         return;
     }
-    let start = || Command::new(&exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
-    let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
+    let start = |exe: &Path| Command::new(exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+    let ok = start(&exe).is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
         // Somebody may have closed it already.
         Some(ok) => ok,
         None if win::there() => true,
         None => {
             let _ = p.kill();
+            wait(&mut p, Duration::from_secs(10));
             false
         }
     });
@@ -233,12 +254,12 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     }
     // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
     let _ = std::fs::remove_file(new(&exe));
-    if std::fs::rename(&exe, new(&exe)).and_then(|_| std::fs::rename(&me, &exe)).is_ok() {
-        let mut m: Memory = store::load(&memory_file());
-        m.failed = version.into();
-        let _ = store::save(&memory_file(), &m);
-    }
-    let _ = start();
+    let back = trade([&exe, &new(&exe)], [&me, &exe], patiently).is_ok();
+    let mut m: Memory = store::load(&memory_file());
+    m.failed = version.into();
+    let _ = store::save(&memory_file(), &m);
+    // Where its name cannot be had again, this one goes on from its own file.
+    let _ = start(if back { &exe } else { &me });
 }
 
 #[cfg(test)]
@@ -310,6 +331,56 @@ mod tests {
         std::fs::write(&old, "what else").unwrap();
         make_room(&old, Duration::from_secs(20), |_| None);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Whatever goes wrong, and however often: there is a program under the name that Windows starts, and none is lost.
+    #[test]
+    fn there_is_always_a_program_to_start() {
+        let dir = std::env::temp_dir().join(format!("sheer-trade-{}", std::process::id()));
+        // Each step in turn, once more with everything that may follow it, for an update and for one that is taken back.
+        for (round, fails) in (0..16u32).chain(0..16).enumerate() {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("sheer.exe");
+            let (aside, next) = if round < 16 { (old(&exe), new(&exe)) } else { (new(&exe), old(&exe)) };
+            std::fs::write(&exe, "was").unwrap();
+            std::fs::write(&next, "next").unwrap();
+            let mut step = 0;
+            let done = trade([&exe, &aside], [&next, &exe], |from, to| {
+                step += 1;
+                if fails >> (step - 1) & 1 == 1 {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                std::fs::rename(from, to)
+            });
+            let holds = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
+            assert_eq!(done.is_ok(), fails & 3 == 0);
+            if done.is_ok() {
+                assert_eq!((holds(&exe), holds(&aside)), ("next".into(), "was".into()));
+            } else {
+                assert_eq!((holds(&exe), holds(&next)), ("was".into(), "next".into()), "{fails:04b}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_file_that_is_held_for_a_moment_is_moved_after_that() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("sheer-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("sheer.new.exe"), dir.join("sheer.exe"));
+        std::fs::write(&from, "next").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&from).unwrap();
+        assert!(std::fs::rename(&from, &to).is_err());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert!(patiently(&from, &to).is_ok() && to.exists());
+        t.join().unwrap();
+        // What is not there is not waited for.
+        let since = Instant::now();
+        assert!(patiently(&from, &to).is_err() && since.elapsed() < Duration::from_secs(1));
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// Something that is not the program must leave the running one alone.

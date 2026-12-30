@@ -1,5 +1,6 @@
 //! Places for windows on screens of any size, with any number of windows: made up at random, and checked for what has to be
 //! true of all of them.
+use smooth_core::aim::{aim, into, Goal, Hand, How};
 use smooth_core::desk::{carry, place, stand_in, Screen, Seat};
 use smooth_core::tiles::{beside, big_now, places, pulled, settle, Gap, Ground, Place, Plan, Table, Way, BIG_MAX, BIG_MIN};
 
@@ -112,6 +113,194 @@ fn a_table_never_loses_or_doubles_anybody() {
                 assert!(v.len() == all.len() && v.iter().all(|p| p[2] > 0 && p[3] > 0), "run {run}, step {step}: {plan:?} {v:?}");
             }
         }
+    }
+}
+
+/// Windows on a screen, after some have come beside others and some have changed places, and what they need.
+struct Shared {
+    plan: Plan,
+    big: f32,
+    area: Place,
+    gap: Gap,
+    least: [i32; 2],
+    needs: Vec<(isize, [i32; 2])>,
+    table: Table,
+}
+impl Shared {
+    /// With room for everybody, unless some are `greedy`.
+    fn new(d: &mut Dice, n: isize, greedy: bool) -> Shared {
+        let [w, h] = d.of(&[[3840, 2088], [2560, 720], [1920, 1040], [1080, 1880], [3440, 1400], [720, 2560]]);
+        let mut table = Table::new([]);
+        for h in 1..=n {
+            table.join(h, Some(d.roll(1, 6) as isize), d.roll(0, 1) == 0);
+            if d.roll(0, 2) == 0 {
+                table.swap(d.roll(1, 6) as isize, h);
+            }
+        }
+        let needs = (1..=9).map(|h| (h, if greedy && d.roll(0, 2) == 0 { [d.roll(0, 1200), d.roll(0, 900)] } else { [0; 2] })).collect();
+        let least = if greedy { [320, 200] } else { [40, 40] };
+        let gap = Gap { between: d.roll(0, 24), edge: d.roll(0, 24) };
+        Shared { plan: d.of(&Plan::ALL), big: d.of(&[0.35, 0.5, 0.65]), area: [d.roll(-4000, 4000), d.roll(-2500, 2500), w, h], gap, least, needs, table }
+    }
+    fn lay(&self, t: &Table) -> Vec<Place> {
+        let needs: Vec<[i32; 2]> = t.here().iter().map(|h| self.needs[*h as usize - 1].1).collect();
+        t.places(self.plan, self.big, &Ground { area: self.area, gap: self.gap, least: self.least, needs: &needs })
+    }
+    fn at(&self, t: &Table, h: isize) -> Place {
+        t.here().iter().zip(self.lay(t)).find(|x| *x.0 == h).unwrap().1
+    }
+    fn point(&self, d: &mut Dice) -> [i32; 2] {
+        [0, 1].map(|i| self.area[i] + d.roll(0, self.area[i + 2] - 1))
+    }
+    fn goal(&self, h: isize, at: [i32; 2], from: Option<[i32; 2]>, slack: i32) -> Option<Goal> {
+        let by = from.map_or([0; 2], |f| [at[0] - f[0], at[1] - f[1]]);
+        aim(&self.table, &Hand { win: h, at, by, slack }, self.plan, |t| self.lay(t))
+    }
+    fn after(&self, h: isize, g: &Goal) -> Table {
+        let mut t = self.table.clone();
+        t.come(h, g.whose, g.how);
+        t
+    }
+}
+fn off(p: Place, at: [i32; 2]) -> i32 {
+    let q = into(p, at);
+    (q[0] - at[0]).abs().max((q[1] - at[1]).abs())
+}
+
+#[test]
+fn a_window_goes_where_it_is_let_go_of() {
+    let mut d = Dice(0xD209);
+    let (mut own, mut swaps, mut shares, mut new) = (0, 0, 0, 0);
+    for run in 0..30_000 {
+        let n = d.roll(1, 6) as isize;
+        let s = Shared::new(&mut d, n, false);
+        // One of them, or one from another screen.
+        let h = d.of(&[1, 2, 3, 4, 5, 6, 9]).min(if n < 4 { 9 } else { n });
+        let h = if h > n { 9 } else { h };
+        let at = s.point(&mut d);
+        let about = || format!("run {run}: {h} of {n} at {at:?}, {:?} on {:?}, {:?}: {:?}", s.plan, s.area, s.gap, s.table.here().iter().zip(s.lay(&s.table)).collect::<Vec<_>>());
+        let is = (h != 9).then(|| s.at(&s.table, h));
+        let Some(g) = s.goal(h, at, None, 0) else {
+            // It stays, but only if nobody else is nearer.
+            let is = is.unwrap();
+            assert!(s.lay(&s.table).iter().all(|p| off(*p, at) >= off(is, at)), "{}", about());
+            own += 1;
+            continue;
+        };
+        let t = s.after(h, &g);
+        assert_eq!(s.at(&t, h), g.place, "what is shown is what it gets, {}", about());
+        // Whoever looks for a gap between two finds one of them.
+        assert!(off(g.place, at) <= s.gap.between.max(s.gap.edge), "it ends up at {:?}, {}", g.place, about());
+        let (mut was, mut are) = (s.table.here(), t.here());
+        was.extend((h == 9).then_some(9));
+        was.sort();
+        are.sort();
+        assert_eq!(was, are, "{}", about());
+        match (is, g.how) {
+            (Some(is), how) => {
+                assert_ne!(is, g.place, "{}", about());
+                if how == How::Swap {
+                    // Nobody else moves.
+                    let whose = g.whose.unwrap();
+                    assert_eq!((g.place, s.at(&t, whose)), (s.at(&s.table, whose), is), "{}", about());
+                    assert!(s.table.here().iter().all(|o| [h, whose].contains(o) || s.at(&t, *o) == s.at(&s.table, *o)), "{}", about());
+                    swaps += 1;
+                } else {
+                    assert_eq!(s.plan, Plan::Halves);
+                    shares += 1;
+                }
+            }
+            (None, _) => new += 1,
+        }
+    }
+    assert!([own, swaps, shares, new].iter().all(|n| *n > 1000), "{own} {swaps} {shares} {new}");
+}
+
+#[test]
+fn a_window_goes_the_way_it_is_pushed() {
+    let mut d = Dice(0x9054);
+    let (mut there, mut nobody) = (0, 0);
+    for run in 0..30_000 {
+        let n = d.roll(2, 6) as isize;
+        let s = Shared::new(&mut d, n, false);
+        let h = d.roll(1, n as i32) as isize;
+        let is = s.at(&s.table, h);
+        // By any point of it, and straight in one direction, as far as its own edge.
+        let from = [0, 1].map(|i| is[i] + d.roll(0, is[i + 2] - 1));
+        let (axis, on) = (d.roll(0, 1) as usize, d.roll(0, 1) == 1);
+        let room = if on { is[axis] + is[axis + 2] - 1 - from[axis] } else { from[axis] - is[axis] };
+        let by = d.roll(0, room);
+        let mut at = from;
+        at[axis] += if on { by } else { -by };
+        let about = || format!("run {run}: {h} from {from:?} to {at:?}, {:?} on {:?}: {:?}", s.plan, s.area, s.table.here().iter().zip(s.lay(&s.table)).collect::<Vec<_>>());
+        let g = s.goal(h, at, Some(from), d.of(&[0, 60]));
+        let beyond = |p: &Place| if on { p[axis] >= is[axis] + is[axis + 2] } else { p[axis] + p[axis + 2] <= is[axis] };
+        let faces = |p: &Place| p[1 - axis] < is[1 - axis] + is[3 - axis] && is[1 - axis] < p[1 - axis] + p[3 - axis];
+        let next: Vec<Place> = s.lay(&s.table).into_iter().filter(|p| beyond(p) && faces(p)).collect();
+        if by as f32 >= 0.2 * is[axis + 2] as f32 && !next.is_empty() {
+            let g = g.unwrap_or_else(|| panic!("{}", about()));
+            assert!(next.contains(&g.place) && next.iter().all(|p| off(*p, at) >= off(g.place, at)), "{:?}, {}", g.place, about());
+            there += 1;
+        } else {
+            assert_eq!(g, None, "{}", about());
+            nobody += 1;
+        }
+    }
+    assert!(there > 5000 && nobody > 5000, "{there} {nobody}");
+}
+
+#[test]
+fn right_is_right_and_left_is_left() {
+    let mut d = Dice(0x4E47);
+    for run in 0..20_000 {
+        // Two windows, on any screen: whatever half it is let go of in, that is the one it gets.
+        let s = Shared::new(&mut d, 2, false);
+        let (one, two) = (s.at(&s.table, 1), s.at(&s.table, 2));
+        let along = usize::from(one[0] == two[0]);
+        let first = one[along] < two[along];
+        let at = s.point(&mut d);
+        let edge = if first { one[along] + one[along + 2] } else { two[along] + two[along + 2] };
+        let hers = (at[along] < edge) == first;
+        if (at[along] - edge).abs() <= s.gap.between {
+            continue;
+        }
+        let g = s.goal(1, at, None, 0);
+        assert_eq!(g.map(|g| g.place), if hers { None } else { Some(two) }, "run {run}: at {at:?} on {:?}, {:?}: {one:?} {two:?}", s.area, s.plan);
+        // And one from another screen, beside the only one that is there.
+        let mut alone = Shared::new(&mut d, 1, false);
+        alone.big = 0.5;
+        let at = alone.point(&mut d);
+        let g = alone.goal(9, at, None, 0).unwrap();
+        let other = alone.at(&alone.after(9, &g), 1);
+        let off_middle = |p: Place, i: usize| (2 * (at[i] - p[i]) - p[i + 2]).abs();
+        let along = usize::from(other[0] == g.place[0]);
+        assert!(off_middle(g.place, along) <= off_middle(other, along) + 2, "run {run}: at {at:?} on {:?}, {:?}: {:?} beside {other:?}", alone.area, alone.plan, g.place);
+    }
+}
+
+#[test]
+fn it_goes_somewhere_whatever_they_need() {
+    let mut d = Dice(0xB16);
+    for run in 0..30_000 {
+        let n = d.roll(0, 8) as isize;
+        let mut s = Shared::new(&mut d, n, true);
+        if d.roll(0, 3) == 0 {
+            // Next to no room, or none.
+            (s.area[2], s.area[3]) = (d.roll(1, 700), d.roll(1, 500));
+        }
+        let h = if d.roll(0, 2) == 0 || n == 0 { 9 } else { d.roll(1, n as i32) as isize };
+        let at = [d.roll(-9000, 9000), d.roll(-6000, 6000)];
+        let from = (d.roll(0, 1) == 0).then(|| [d.roll(-9000, 9000), d.roll(-6000, 6000)]);
+        let goal = s.goal(h, at, from, d.roll(0, 100));
+        assert!(goal.is_some() || h != 9, "run {run}: nothing for a new one");
+        let Some(g) = goal else { continue };
+        let t = s.after(h, &g);
+        assert_eq!(s.at(&t, h), g.place, "run {run}");
+        let (mut was, mut are) = (s.table.here(), t.here());
+        was.extend((h == 9).then_some(9));
+        was.sort();
+        are.sort();
+        assert_eq!(was, are, "run {run}");
     }
 }
 

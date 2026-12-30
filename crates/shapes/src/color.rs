@@ -188,8 +188,9 @@ pub struct Palette {
     /// What fields and pickers sit in, and what lies on top there: the chosen item.
     pub well: Color,
     pub raised: Color,
-    /// Under the pointer.
+    /// The light under the pointer, and the one for what is so bright itself, or so dark, that this one would be lost on it.
     pub glow: Color,
+    pub dusk: Color,
     pub line: Color,
     /// What stands out, in words, signs and surfaces alike, and what is written on it.
     pub accent: Color,
@@ -248,6 +249,7 @@ impl Palette {
                 well: Color::WHITE.alpha(0.08),
                 raised: Color::WHITE.alpha(0.19),
                 glow: Color::WHITE.alpha(0.07),
+                dusk: Color::BLACK.alpha(0.09),
                 line: Color::WHITE.alpha(0.09),
                 accent,
                 on_accent: ink(accent),
@@ -278,6 +280,7 @@ impl Palette {
                 well: Color::BLACK.alpha(0.055),
                 raised: Color::WHITE.alpha(0.88),
                 glow: Color::BLACK.alpha(0.045),
+                dusk: Color::WHITE.alpha(0.07),
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
@@ -323,6 +326,7 @@ impl Palette {
             well: c.window,
             raised: c.window,
             glow: accent.alpha(0.3),
+            dusk: on_accent.alpha(0.3),
             line: c.text,
             accent,
             on_accent,
@@ -333,6 +337,15 @@ impl Palette {
             good: c.text,
             warn,
             bad: warn,
+        }
+    }
+    /// The light under the pointer on something in this colour.
+    pub fn glow_on(&self, c: Color) -> Color {
+        let (a, b) = (self.glow.contrast(c), self.dusk.contrast(c));
+        if a < 2.5 && a < b {
+            self.dusk
+        } else {
+            self.glow
         }
     }
     /// For glass that shows what lies behind as it is. The less colour there is in it, the closer the quieter text comes to the rest,

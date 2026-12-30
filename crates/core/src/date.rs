@@ -119,6 +119,12 @@ fn time(minutes: i64, h24: bool, seconds: String) -> String {
     }
 }
 
+/// In how many milliseconds a clock that stands at `at` shows the next second, or whatever lasts `every`. A moment later than that:
+/// whoever looks too early still finds the old one.
+pub fn turn(at: u64, every: u64) -> u64 {
+    every - at % every + 10
+}
+
 /// `1:05`, `1:02:03`.
 pub fn countdown(secs: i64) -> String {
     let s = secs.max(0);
@@ -178,6 +184,15 @@ mod tests {
         assert!(!soon(start, ten, 35_420, 35_480), "once is enough");
         assert!(soon(start, ten, 30_000, 36_200), "asleep in between, but it has only just begun");
         assert!(!soon(start, ten, 30_000, 40_000));
+    }
+    #[test]
+    fn a_clock_turns_right_after_the_second_or_the_minute() {
+        for every in [1000, 60_000] {
+            for at in (0..200_000).step_by(7) {
+                let then = at + turn(at, every);
+                assert_eq!((then / every, then % every), (at / every + 1, 10), "from {at}");
+            }
+        }
     }
     #[test]
     fn round_trips_and_weekdays() {

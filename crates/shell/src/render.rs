@@ -28,7 +28,7 @@ use smooth_core::memo::{self, Memo};
 use smooth_core::notice::Stay;
 use smooth_core::pad::Pad;
 use smooth_core::phone::{Ask, Battery, Call, Note as PhoneNote, Signal, Stage as Ringing};
-use smooth_core::release::{Note, Release, Version};
+use smooth_core::release::{Note, Release, Version, Which};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{Picture, Sort, StashKind};
 use smooth_core::store::{Bell, OwnEvent, Todo};
@@ -284,7 +284,8 @@ fn alone(st: &mut State, i: Island) {
     st.cfg.bar.bring(i);
 }
 
-fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+/// Made ready for the picture of that name, and what is on it. Nothing stands for all islands.
+pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
@@ -301,6 +302,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 // With all there is.
                 st.cfg.status.signs = [vec![Mark, App, Title], vec![Music, Discord], vec![Cpu, Memory, Disk, Network, Ai, Github, ScreenTime, Mail, Phone, Tray, Home, Weather, Quick, Clock]];
                 st.cfg.status.height = 34.0;
+                phones(st);
+                (st.cfg.phone.on, st.phone.moving) = (true, vec![]);
             } else if name == "bar-own" {
                 // Another order, on glass of its own.
                 st.cfg.status.signs = [vec![Clock, Weather], vec![App], vec![Cpu, Memory, Home, Mark]];
@@ -492,14 +495,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
-        "update" | "updating" | "updated" | "stuck" => {
+        "update" | "updating" | "stuck" | "updated" | "outdated" | "offline" => {
             st.update = new_version(name != "updated");
             match name {
                 "updating" => st.update.stage = Stage::Fetching(0.46),
                 "stuck" => st.update.stage = Stage::Failed(tr("What arrived is not what was published").into()),
+                "offline" => st.update = Update { stage: Stage::Failed(tr("GitHub does not answer").into()), ..Default::default() },
                 _ => {}
             }
-            What::Update
+            What::Update(if matches!(name, "update" | "updating" | "stuck") { Which::Newest } else { Which::Own })
         }
         "clips" | "clips-large" | "clips-picture" | "clips-pictures" | "clips-search" | "clips-empty" | "clips-written" | "shot" | "shot-written" | "pill-shot" | "pill-shot-written" => {
             copy(st);
@@ -550,10 +554,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "desk-none" => d.kept = Default::default(),
                 "desk-run" | "pill-desk" => {
                     let desk = d.kept.past[0].clone();
-                    let mut resume = Resume::new(desk.seats.iter().map(|s| (s.clone(), false)).collect());
-                    let come = |s: &Seat| Open { hwnd: s.place[0] as isize + 1, app: s.app.clone(), title: s.title.clone(), place: s.place };
-                    resume.step(0, &desk.seats[2..5].iter().map(come).collect::<Vec<_>>());
-                    d.run = Some(Reopening { resume, of: (0..desk.seats.len()).collect(), desk, shelf: Shelf::Past(0), since: Instant::now(), stopped: false });
+                    let mut resume = Resume::new(desk.seats.iter().map(|s| (s.clone(), false)).collect(), desk.screens.clone());
+                    let come = |s: &Seat| Open { hwnd: s.place[0] as isize + 1, app: s.app.clone(), title: s.title.clone(), place: s.place, ..Default::default() };
+                    resume.step(0, &desk.seats[2..5].iter().map(come).collect::<Vec<_>>(), &desk.screens);
+                    d.run = Some(Reopening { resume, of: (0..desk.seats.len()).collect(), shelf: Shelf::Past(0), since: Instant::now(), stopped: false });
                 }
                 "pill-offer" => {
                     let note = os::notify::Note {
@@ -811,6 +815,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         | "phone-apple"
         | "bar-phone"
         | "bar-phone-quiet"
+        | "bar-phone-charges"
         | "pill-phone"
         | "pill-link"
         | "pill-missed"
@@ -852,6 +857,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     (x.mute, x.begged) = (name == "phone-apple", Some((crate::phones::BEGS + 1, Instant::now())));
                 }
                 "bar-phone-quiet" => p.all[0].notes.clear(),
+                "bar-phone-charges" => p.all[0].battery = Some(Battery { percent: 41, charging: true }),
                 "pill-call" | "pill-hushed" => {
                     let call = Call { stage: Ringing::Rings, name: "Mira Santos".into(), number: "+33639980417".into() };
                     p.rings = Some(Rings { phone: ADA.into(), call, hushed: name == "pill-hushed", until: Instant::now() + Duration::from_secs(60) });
@@ -1983,6 +1989,22 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         }
     });
     out
+}
+/// What a view declares, and what `see` makes of its picture: what lies around, and whole lists.
+#[cfg(test)]
+pub fn parts<T>(gfx: &Rc<Gfx>, st: &State, ctx: Ctx, w: &What, see: impl Fn((f32, f32), &mut dyn FnMut(&mut Painter)) -> T) -> Vec<(Out, T)> {
+    let part = |size: (f32, f32), draw: Draws| {
+        let mut out = Out::default();
+        let seen = see(size, &mut |p| {
+            let mut ui = Ui::new(p, st, ctx, w);
+            draw(&mut ui, w);
+            out = ui.done();
+        });
+        (out, seen)
+    };
+    let around = part(views::size(st, &gfx.shared, ctx, w), views::draw);
+    let lists: Vec<_> = scrolled(&around.0).into_iter().map(|(_, all, draw)| part((all.w, all.h), draw)).collect();
+    [around].into_iter().chain(lists).collect()
 }
 type Draws = fn(&mut Ui, &What);
 /// The parts that scroll: where they are seen, where all of them is, and what draws them. What is read from its end is

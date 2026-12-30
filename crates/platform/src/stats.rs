@@ -52,6 +52,19 @@ pub struct Stats {
     /// The one that stands for all comes first.
     pub gpus: Vec<Gpu>,
 }
+impl Stats {
+    /// The next look, and what it was asked for. Everything else stays as it was when somebody last asked for it: an island that had
+    /// no room for a moment is as wide as before when it looks for some, and not as if there were no disk.
+    pub fn follow(&mut self, mut next: Stats, ask: &Ask) {
+        if !ask.disks {
+            next.disks = std::mem::take(&mut self.disks);
+        }
+        if !ask.gpu {
+            next.gpus = std::mem::take(&mut self.gpus);
+        }
+        *self = next;
+    }
+}
 /// What is wanted besides the load of the processor, the memory and the traffic.
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
@@ -358,6 +371,31 @@ pub(crate) fn disk(letter: char) -> Option<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_nobody_asked_about_stays_as_it_was() {
+        let (mut st, mut n) = (Stats::default(), 11_u64);
+        let mut lot = |below: u64| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) % below
+        };
+        // What each look that was asked for them has found last.
+        let (mut disks, mut gpus) = (vec![], vec![]);
+        for i in 0..500_u64 {
+            let ask = Ask { disks: lot(2) == 0, gpu: lot(2) == 0, ..Default::default() };
+            let mut next = Stats { cpu: i as f32, mem_used: i, down: i as f64, ..Default::default() };
+            if ask.disks {
+                next.disks = (0..lot(4)).map(|d| Disk { letter: (b'C' + d as u8) as char, free: i, ..Default::default() }).collect();
+                disks = next.disks.clone();
+            }
+            if ask.gpu {
+                next.gpus = (0..lot(3)).map(|id| Gpu { id, used: i, ..Default::default() }).collect();
+                gpus = next.gpus.clone();
+            }
+            st.follow(next, &ask);
+            assert_eq!((st.cpu, st.mem_used, st.down), (i as f32, i, i as f64), "look {i}");
+            assert_eq!((&st.disks, &st.gpus), (&disks, &gpus), "look {i}, asked for {ask:?}");
+        }
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

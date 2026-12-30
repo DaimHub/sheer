@@ -5,6 +5,24 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::{env, fs};
 
+/// What `every.rs` says about something that comes again. It is understood as well when somebody types it, also in a language
+/// that is only on the keyboard, so it stands among the `@` lines too: `@again every {} days = alle {} Tage`.
+const AGAIN: [&str; 13] = [
+    "every hour",
+    "every {} hours",
+    "every {} minutes",
+    "every day",
+    "every {} days",
+    "on working days",
+    "every {}",
+    "every week",
+    "every {} weeks",
+    "every month",
+    "every {} months",
+    "every year",
+    "every {} years",
+];
+
 fn squeeze(lines: &[&str]) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec(lines.join("\n").as_bytes(), 10)
 }
@@ -36,9 +54,10 @@ fn main() {
     }
     write("keys".into(), &squeeze(&keys));
     for (code, all) in &files {
-        let head: Vec<_> = all.lines().take_while(|l| l.starts_with('@')).collect();
-        write(format!("{code}.head"), head.join("\n").as_bytes());
         let own: HashMap<_, _> = texts(all).collect();
+        let again = AGAIN.iter().map(|k| format!("@again {k} = {}", own.get(k).unwrap_or(k)));
+        let head: Vec<_> = all.lines().take_while(|l| l.starts_with('@')).map(String::from).chain(again).collect();
+        write(format!("{code}.head"), head.join("\n").as_bytes());
         // A text that is missing leaves its line empty. English has none at all.
         let lines: Vec<_> = keys.iter().map(|k| own.get(k).map_or("", |v| v.trim())).collect();
         write(format!("{code}.texts"), &if own.is_empty() { vec![] } else { squeeze(&lines) });

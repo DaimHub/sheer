@@ -633,8 +633,8 @@ fn github(ui: &mut Ui, mut a: Rect) {
             ui.p.fill(rect(a.x + (n / 7) as f32 * cell, a.y + (n % 7) as f32 * cell, cell - 3.0, cell - 3.0), 3.4, level_color(&c, d.1));
         }
     }
-    let area = rect(a.x, a.y, a.w, 7.0 * cell);
-    ui.spot(area, tr("Open profile"), 6.0, profile).glow = None;
+    let all = rect(a.x, a.y, a.w, 7.0 * cell - 3.0);
+    ui.spot(all.inset(-4.0, -4.0), tr("Open profile"), 8.0, profile);
 }
 fn streak(st: &State, today: Date) -> u64 {
     let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);

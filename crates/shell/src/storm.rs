@@ -1,47 +1,78 @@
 //! `--measure storm file [n] [seed]`: clicks, keys, wheels and drags drawn by lot on whatever is open, while what there is to
-//! show comes, goes and grows under them. Nothing may fall over, nothing may lose its place, and afterwards everything has to
-//! come to rest. The file ends with the last thing that was tried; the same seed tries the same things again.
-use crate::app::App;
+//! show comes, goes and grows under them. It begins with settings drawn by lot. Nothing may fall over, nothing may lose its place,
+//! and afterwards everything has to come to rest. The file ends with the last thing that was tried; the same seed tries the same
+//! things again.
+use crate::app::{App, Tick};
 use crate::render;
 use crate::state::*;
 use crate::views::topic;
 use crate::win::{Button, Ev};
+use smooth_core::release::Which;
 use std::io::Write;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// What would reach beyond this program, or wait for an answer in a window of Windows.
+/// What would reach beyond this program and its own folder, or wait for an answer in a window of Windows. All that a click can mean is
+/// named here: a new one does not compile until somebody has decided. What goes over the lines of `Services::alone` may be done.
 pub fn outside(a: &Act) -> bool {
-    matches!(
-        a,
-        Act::Session(_)
-            | Act::Quit
-            | Act::TakePlace
-            | Act::RestartExplorer
-            | Act::Uninstall(_)
-            | Act::EndTask(_)
-            | Act::EndProcess(_)
-            | Act::CloseApp(_)
-            | Act::CloseWindow(_)
-            | Act::App(_)
-            | Act::Launch(_)
-            | Act::Admin(_)
-            | Act::NewWindow(_)
-            | Act::Window(_)
-            | Act::ShowDesktop
-            | Act::Url(_)
-            | Act::Reveal(_)
-            | Act::Edit(_)
-            | Act::ChooseIcon(_)
-            | Act::Wallpaper(_)
-            | Act::Autostart(_)
-            | Act::LookForUpdate
-            | Act::Update
-            | Act::Memo(OnMemo::Folder | OnMemo::Choose)
-            | Act::Download(OnDownload::Folder | OnDownload::Choose | OnDownload::Open(_) | OnDownload::Reveal(_) | OnDownload::Delete(_))
-            | Act::Claude(_)
-            | Act::Desk(OnDesk::Open | OnDesk::Go(_))
-    )
+    use crate::state::Field as In;
+    use Act::*;
+    match a {
+        // Programs, their windows and their files.
+        App(_) | Playing(_) | One(..) | Launch(_) | Admin(_) | Jump(..) | Document(..) | NewWindow(_) | Window(_) | CloseWindow(_) | CloseApp(_) => true,
+        EndTask(_) | EndProcess(_) | EndProgram(_) | Uninstall(_) | Join(_) | Agent(_) | NoteOpen(_) | Tray(_) | TrayMenu(_) => true,
+        Url(_) | Reveal(_) | Edit(_) | Float(_) | Unlist(_) | Claude(_) => true,
+        // Windows itself.
+        Session(_) | ShowDesktop | Desktop(_) | NewDesktop | CloseDesktop | TaskView | EmptyRecycleBin | Eject(_) | RestartExplorer => true,
+        Keyboard(_) | AllDark(_) | Wallpaper(_) | RunDialog | Terminal(_) | ColorPicker | TakePins | Here => true,
+        // A window of Windows asks for a file or a folder.
+        ChooseIcon(_) | ChooseTool(_) | KeepSettings | LoadSettings => true,
+        // This program as a whole.
+        Autostart(_) | Install | LookForUpdate | Update | TakePlace | Quit => true,
+        Submit(f) => matches!(f, In::MailAddress | In::MailServer | In::MailUser | In::MailKey),
+        Memo(m) => match m {
+            OnMemo::Folder | OnMemo::Choose => true,
+            OnMemo::Show | OnMemo::Open(_) | OnMemo::New | OnMemo::Write(_) | OnMemo::Tick(_) | OnMemo::Boxes | OnMemo::Delete(_) => false,
+            OnMemo::Copy(_) | OnMemo::Book(_) | OnMemo::Move(..) | OnMemo::Name(_) | OnMemo::DropBook(_) => false,
+        },
+        Download(d) => match d {
+            OnDownload::Folder | OnDownload::Choose | OnDownload::Open(_) | OnDownload::Reveal(_) | OnDownload::Delete(_) => true,
+            OnDownload::Show | OnDownload::Copy(_) | OnDownload::Seen => false,
+        },
+        Mail(m) => match m {
+            // The password goes from where Windows keeps it.
+            OnMail::Drop(_) => true,
+            OnMail::Show | OnMail::Only(_) | OnMail::Unread(_) | OnMail::Look | OnMail::Open(_) | OnMail::Seen(..) | OnMail::AllSeen => false,
+            OnMail::Move(..) | OnMail::Reply(_) | OnMail::Browse(_) | OnMail::Copy(_) | OnMail::Told | OnMail::Again(_) | OnMail::Stay => false,
+        },
+        Phone(p) => match p {
+            OnPhone::Files | OnPhone::Forget(_) => true,
+            OnPhone::Show | OnPhone::Tab(_) | OnPhone::Choose(_) | OnPhone::Open(_) | OnPhone::OpenAt(..) | OnPhone::Write(_) | OnPhone::Older => false,
+            OnPhone::Again | OnPhone::Beg | OnPhone::Dismiss(..) | OnPhone::DismissAll | OnPhone::Press(..) | OnPhone::Ring | OnPhone::Silence => false,
+            OnPhone::Ignore | OnPhone::Clip | OnPhone::Kept(_) | OnPhone::Send(_) | OnPhone::Stop(_) | OnPhone::Told | OnPhone::Look => false,
+            OnPhone::Pair(_) | OnPhone::Answer(..) | OnPhone::Stay => false,
+        },
+        Discord(d) => match d {
+            OnDiscord::Go | OnDiscord::Forget => true,
+            OnDiscord::Show | OnDiscord::Mute | OnDiscord::Deafen | OnDiscord::Mic(_) | OnDiscord::Ears(_) | OnDiscord::HangUp => false,
+            OnDiscord::Connect | OnDiscord::Stay => false,
+        },
+        Desk(d) => match d {
+            OnDesk::Open | OnDesk::Go(_) => true,
+            OnDesk::Show(_) | OnDesk::Pick(_) | OnDesk::Later | OnDesk::Stop | OnDesk::Keep(_) | OnDesk::Forget(_) => false,
+        },
+        // What is only ours: what there is to see, what was set, and lists that are kept in our folder.
+        None | Open(_) | Toggle(_) | Close | Tab(_) | Only(_) | Setting(..) | Set(_) | Slide(_) | Field(_) | Result(_) | Sample | Keys(_) | Tile(_) => false,
+        Windows(_) | Pin(_) | Unpin(_) | StartPin(..) | Start(_) | StartTile(_) | EditFolder(_) | Ungroup(_) | Group(..) | MoveOut(..) => false,
+        AppFolder(_) | Letter(_) | HideApp(_) | ResetIcon(_) | Hush(..) | Town(_) | Sum(_) | ScreenDay(_) | Forecast(_) => false,
+        Timer(_) | Focus | TimerPause | TimerStop | Stopwatch | Snooze | Day(_) | Month | EventDelete(_) => false,
+        TodoDone(_) | TodoDelete(_) | Todo(_) | NoteDismiss(_) | NotesDismiss(_) | NotesClear | Unfold(_) => false,
+        Paste(_) | StashCopy(_) | StashText(_) | StashPin(_) | StashDelete(_) | StashClear | ShotAway | Peek | Sort(_) | Copy(_) | CopyCode => false,
+        // These change something on this computer, and all of them do it over a line that leads nowhere.
+        Seek(_) | Media(_) | Output(_) | Mixer | Mute | MuteApp(..) | Quiet(_) | Night(_) | Mode(_) | Plan(_) => false,
+        Wifi(_) | RefreshWifi | Bluetooth(_) | Airplane(_) | Hotspot(_) | Vpn(..) | Device(..) | Connect(..) | Network(_) | Disconnect => false,
+        ShowPassword | AskForget(_) | Forget(_) => false,
+    }
 }
 
 /// The same row of numbers for the same seed.
@@ -99,6 +130,7 @@ fn change(a: &mut App, lot: &mut Lot) {
     trade!(apps wins owner tasks order shortcuts track cover sound net battery screens mode plans stats cpu traffic top);
     trade!(notes agents claude code shot volume_of tray weather towns events own todos stash accounts found github update);
     trade!(desks tiles memos downloads mail phone discord recent results sums clips wallpapers timer wifi_ask user);
+    trade!(keyboard virtuals drives players numbers badges attention names);
     if lot.often(10) {
         a.st.now += lot.below(400 * 86_400) as i64;
     }
@@ -199,6 +231,30 @@ fn sound(a: &App) -> Result<(), String> {
     Ok(())
 }
 
+/// On every page of the settings some of what is there is set otherwise. All that follows happens to somebody who has made the
+/// program their own.
+fn settings(a: &mut App, lot: &mut Lot, f: &mut std::fs::File) -> Result<(), String> {
+    for p in Page::ALL {
+        for _ in 0..lot.below(6) {
+            a.open(What::Settings(p), None, None);
+            round(a);
+            let of = |s: &crate::surface::Surface| s.page.order().into_iter().filter_map(|p| s.page.spot(p)).map(|s| (s.label.clone(), s.act.clone())).collect::<Vec<_>>();
+            let all: Vec<_> = a.screens.iter().flat_map(|o| o.surfaces()).filter(|s| s.what == What::Settings(p)).flat_map(of).collect();
+            let all: Vec<_> = all.into_iter().filter(|s| matches!(s.1, Act::Set(_) | Act::Slide(_))).collect();
+            let Some((name, act)) = lot.of(&all) else { break };
+            let _ = writeln!(f, "set {name}");
+            match act {
+                Act::Slide(s) => a.slide_to(s, lot.part()),
+                act => a.act(act.clone(), a.keyboard()),
+            }
+            round(a);
+            sound(a)?;
+        }
+    }
+    a.shut(false);
+    Ok(())
+}
+
 /// One round as in the main loop, only that it never waits.
 fn round(a: &mut App) -> Option<Instant> {
     let next = a.settle();
@@ -213,7 +269,11 @@ pub fn run(a: &mut App, panels: &[(&'static str, What)], tries: usize, seed: u64
     let mut panels = panels.to_vec();
     panels.extend(Page::ALL.iter().map(|p| ("settings", What::Settings(*p))));
     panels.extend((0..3).map(|i| ("welcome", What::Welcome(i))));
+    panels.extend([Which::Own, Which::Newest].map(|w| ("update", What::Update(w))));
     a.run.tame = true;
+    a.to.alone();
+    let devices = a.gfx.generation();
+    settings(a, &mut lot, &mut f)?;
     for i in 0..tries {
         let _ = write!(f, "{i} ");
         let what = step(a, &mut lot, &panels);
@@ -232,16 +292,70 @@ pub fn run(a: &mut App, panels: &[(&'static str, What)], tries: usize, seed: u64
     a.input(Ev::Lost);
     a.shut(false);
     let start = Instant::now();
+    // The minute brings a lot at once, so it does not fall into the three seconds that count.
+    let minute = Duration::from_millis(smooth_core::date::turn(smooth_platform::util::millis(), 60_000));
+    let from = if (5.0..9.2).contains(&minute.as_secs_f32()) { minute + Duration::from_secs(2) } else { Duration::from_secs(6) };
     let (mut rounds, mut busy) = (0, 0);
-    while start.elapsed() < Duration::from_secs(9) {
+    // Could somebody see how busy the computer is all that time, or nobody at all? A bar can come and go meanwhile, and the numbers find
+    // room on it or lose it.
+    let (mut seen, mut unseen) = (true, true);
+    while start.elapsed() < from + Duration::from_secs(3) {
         let next = round(a);
         let wait = next.map_or(Duration::from_secs(1), |t| t.saturating_duration_since(Instant::now())).max(Duration::from_millis(1)).min(Duration::from_millis(200));
-        if start.elapsed() > Duration::from_secs(6) {
+        if start.elapsed() > from {
             rounds += 1;
             busy += (wait < Duration::from_millis(100)) as u32;
+            let every = a.measures();
+            seen &= every.is_some_and(|ms| ms <= 2000);
+            unseen &= every.is_none();
+        } else {
+            crate::measure::ticks_since();
         }
         std::thread::sleep(wait);
     }
-    let _ = writeln!(f, "at rest: {busy} of {rounds} looks found something to do");
-    (busy < 12).then_some(()).ok_or(format!("it does not come to rest: {busy} of {rounds}"))
+    let ticks = crate::measure::ticks_since();
+    let _ = writeln!(f, "at rest: {busy} of {rounds} looks found something to do {ticks:?}");
+    // Once more what is done now and then, with all that comes of it.
+    for t in [Tick::Minute, Tick::Windows, Tick::Look, Tick::Limits, Tick::Claude, Tick::Desk] {
+        a.after(t, 0);
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(700) {
+        round(a);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // What there is to see is what there is to show: with nothing going on, painting all of it anew has nothing left to do. Only what
+    // moves with the time may be a hair behind: the rings of the meters wait for another number, that of a timer for the next second,
+    // and how long something is still to go for the next minute.
+    smooth_compose::tally::count(true);
+    if let Some(t) = &mut a.st.timer {
+        t.paused.get_or_insert(Duration::from_secs(90));
+    }
+    if let Some(t) = &mut a.st.track {
+        t.playing = false;
+    }
+    a.dirty |= topic::STATS | topic::TIMER | topic::MEDIA | topic::CLOCK;
+    a.settle();
+    // Signs on their way to another place arrive there, and nobody brings any news meanwhile.
+    crate::measure::calm(a, 700);
+    smooth_compose::tally::take();
+    a.dirty = topic::ALL;
+    a.settle();
+    let left = smooth_compose::tally::take().pixels;
+    let _ = writeln!(f, "left to paint: {left} pixels");
+    // It helps itself when something cannot be shown, so nobody would see that something is wrong. Where the display is well, this is 0.
+    let _ = writeln!(f, "another device was needed {} times", a.gfx.generation() - devices);
+    // A hidden bar that has come out looks every 400 ms whether the pointer is still there, and here nobody takes it away.
+    let looks = ticks.get("Look").map_or(0, |n| *n.min(&8));
+    if left > 0 {
+        return Err(format!("{left} pixels were not painted when they should have been"));
+    }
+    // Every two seconds, even if the numbers never change.
+    if seen && !ticks.contains_key("Stats") {
+        return Err(format!("nobody measures any more, although it can be seen: {ticks:?}"));
+    }
+    if unseen && ticks.contains_key("Stats") {
+        return Err(format!("it is measured, although nobody can see it: {ticks:?}"));
+    }
+    (busy < 12 + looks).then_some(()).ok_or(format!("it does not come to rest: {busy} of {rounds}, {ticks:?}"))
 }

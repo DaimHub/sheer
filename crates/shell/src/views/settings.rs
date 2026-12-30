@@ -16,7 +16,7 @@ use smooth_core::i18n::{capital, english, plural, tr, weekday_alone};
 use smooth_core::keys::{Chord, Does, Held};
 use smooth_core::mail::domain;
 use smooth_core::pointer::{Ink, Kind as Pointer};
-use smooth_core::release::{Version, ORIGINAL, SOURCE};
+use smooth_core::release::{Version, Which, ORIGINAL, SOURCE};
 use smooth_core::signs::{Sign, LEFT, MIDDLE, RIGHT};
 use smooth_core::stash::Stash;
 use smooth_core::tasks::Aside;
@@ -523,8 +523,40 @@ impl List<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{lots, screen, state, Easel};
 
+    /// The answer is kept for the next picture. Whatever is set on whichever page, and whoever asks: it is never one from before.
+    #[test]
+    fn a_page_knows_whether_there_is_something_to_reset() {
+        let (easel, mut st, mut below) = (Easel::new(), state(), lots());
+        let differs = |st: &State, p: Page| st.cfg.reset(&reset(p).1) != st.cfg;
+        assert!(Page::ALL.iter().all(|p| !st.strays(*p)));
+        let mut both = [false; 2];
+        for step in 0..150 {
+            let p = Page::ALL[below(Page::ALL.len())];
+            let mut set = vec![];
+            easel.gfx().scene((W - NAV, 1e5), 1.0, Rect::default(), |pt| {
+                let mut ui = Ui::new(pt, &st, screen(1080.0), &What::Settings(p));
+                body(&mut ui, p);
+                set.extend(ui.done().spots.into_iter().filter_map(|s| if let Act::Set(c) = s.act { Some(c) } else { None }));
+            });
+            match below(10) {
+                0 => st.cfg = st.cfg.reset(&reset(p).1),
+                _ if !set.is_empty() => set[below(set.len())](&mut st.cfg),
+                _ => {}
+            }
+            for p in [p, p, Page::ALL[below(Page::ALL.len())], p] {
+                let there = st.strays(p);
+                assert_eq!(there, differs(&st, p), "step {step}: {p:?}");
+                both[there as usize] = true;
+            }
+        }
+        assert_eq!(both, [true; 2]);
+        for p in Page::ALL {
+            st.cfg = st.cfg.reset(&reset(p).1);
+            assert!(!st.strays(p), "{p:?}");
+        }
+    }
     #[test]
     fn a_row_grows_with_its_words() {
         let (easel, st) = (Easel::new(), state());

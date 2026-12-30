@@ -10,6 +10,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
+use smooth_core::aim::Goal;
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Edge, Glass as Kind, Hide, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
@@ -110,7 +111,24 @@ pub struct Cargo {
     /// The part of the desktop where letting go puts it back.
     pub home: Rect,
     /// Where it goes when it is let go now, if anywhere.
-    pub to: Option<Landing>,
+    pub to: Option<Lands>,
+}
+/// Where a window comes to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lands {
+    /// Wherever it is let go of.
+    There(Landing),
+    /// Among others that share the screen, at the place nearest to that.
+    Among(isize, Goal),
+}
+impl Lands {
+    /// The screen, and what will be seen of it on the desktop.
+    fn seen(&self) -> (isize, Rect) {
+        match self {
+            Lands::There(l) => (l.monitor, l.seen),
+            Lands::Among(monitor, g) => (*monitor, crate::tiles::as_rect(g.place)),
+        }
+    }
 }
 
 /// Which island a panel grows out of, if it does.
@@ -169,7 +187,7 @@ pub fn own_island(w: &What) -> Option<Island> {
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Start => Some(Island::Apps),
-        What::Quick(_) | What::Calendar | What::Weather | What::Home | What::Player | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Status),
+        What::Quick(_) | What::Calendar | What::Weather | What::Home | What::Player | What::Code | What::Clips | What::Shot | What::Update(_) => Some(Island::Status),
         What::Desk | What::Tiles | What::Memos | What::Downloads | What::Mail | What::Phone | What::Discord(_) => Some(Island::Status),
         What::Widget(i) if *i != Island::Apps => Some(Island::Status),
         _ => None,
@@ -921,6 +939,7 @@ impl Overlay {
             }
         };
         let mut shut = false;
+        let was: Vec<_> = self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| (b.0, b.1.rect)).collect();
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
@@ -990,11 +1009,23 @@ impl Overlay {
             self.freshen();
         }
         for (i, s) in old {
-            note(s.glass.pop_out(0.6, motion.popover()));
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
-            if let (Island::Status, Some(c)) = (i, &c) {
-                note(c.leave(self.away(st, s.rect, 0.0, 0.72), motion.sink(), Duration::ZERO, motion.popover(), None));
-            }
+            let goes = || -> Result<()> {
+                if s.what != What::Island(i) {
+                    return s.glass.pop_out(0.6, motion.popover());
+                }
+                // Behind the others, which close the gap as fast as it closes up, but not behind the strip they lie on.
+                if let Some(c) = &c {
+                    let all = self.bars.Children()?;
+                    all.Remove(&c.visual)?;
+                    match &self.band {
+                        Some(b) => all.InsertAbove(&c.visual, &b.root)?,
+                        None => all.InsertAtBottom(&c.visual)?,
+                    }
+                }
+                s.vanish(&cx, layout::vanishing(st, self.ctx, &was, &places, i))
+            };
+            note(goes());
             self.leaving.push((s, c));
         }
 
@@ -1187,7 +1218,7 @@ impl Overlay {
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
     pub fn concerns(&self, c: &Cargo) -> bool {
-        c.to.is_some_and(|l| l.monitor == self.m.id) || self.carried(c).is_some()
+        c.to.is_some_and(|l| l.seen().0 == self.m.id) || self.carried(c).is_some()
     }
     /// The pointer moves with a window, or without one again. Screens next to each other each show
     /// their part of the picture.
@@ -1227,7 +1258,7 @@ impl Overlay {
         }
 
         let k = self.scale;
-        let to = cargo.and_then(|c| c.to).map(|l| (l.monitor, l.seen)).or(aim);
+        let to = cargo.and_then(|c| c.to).map(|l| l.seen()).or(aim);
         let to = to.filter(|t| t.0 == self.m.id).map(|t| t.1.offset(-self.m.x as f32, -self.m.y as f32).inset(3.0 * k, 3.0 * k));
         match (to, &self.target) {
             (Some(to), t) => {
@@ -1283,6 +1314,10 @@ impl Overlay {
     pub fn settle(&self) {
         for s in self.bar.iter().map(|b| &b.1).chain(self.open.all()) {
             let _ = s.glass.settle();
+            let _ = s.page.settle(self.scale);
+        }
+        for (_, c) in &self.carriers {
+            let _ = c.settle();
         }
     }
     /// Rebuild thumbnails only when their composition device has been lost.
@@ -1567,13 +1602,15 @@ impl Overlay {
         Away { x: x + dx, y: y + dy, scale }
     }
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
-    /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
+    /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way. One that has nothing left to
+    /// show stays where it is: it is about to go for good, see `refresh`.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, shelf: &self.shelf };
         let x = from.unwrap_or(self.edge.turn(self.ctx.free()).0 / 2.0);
         // The date alone comes out from below itself.
         let far = |s: Seat| if self.alone { 0.0 } else { (s.at - x).max(x - s.end()).max(0.0) };
-        let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
+        let over = |i: Island, s: &Surface| s.what == What::Island(i) && layout::over(st, &self.gfx.shared, self.ctx, i);
+        let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).filter(|l| !over(l.0, l.1)).collect();
         let (first, last) = list.iter().map(|l| far(self.seat(l.1.rect))).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
@@ -1953,6 +1990,7 @@ fn pixels(r: Rect, scale: f32, (x, y): (i32, i32)) -> Option<[i16; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::release::Which;
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
@@ -2010,8 +2048,20 @@ mod tests {
     #[test]
     fn a_panel_opens_where_it_was_asked_for() {
         let mut st = bar();
-        let from_pill =
-            [What::Home, What::Clips, What::Code, What::Update, What::Desk, What::Tiles, What::Memos, What::Downloads, What::Mail, What::Phone, What::Discord(Pane::Call), What::Quick(Quick::Main)];
+        let from_pill = [
+            What::Home,
+            What::Clips,
+            What::Code,
+            What::Update(Which::Own),
+            What::Desk,
+            What::Tiles,
+            What::Memos,
+            What::Downloads,
+            What::Mail,
+            What::Phone,
+            What::Discord(Pane::Call),
+            What::Quick(Quick::Main),
+        ];
         for &island in Island::ALL {
             for what in from_pill.iter().chain([&What::Weather, &What::Widget(island)]) {
                 let at = stand(&st, what, Some((Slot::Bar(island), HERE)), None, |_| true);

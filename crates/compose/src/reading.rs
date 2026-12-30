@@ -8,7 +8,11 @@ pub fn reads_rtl(s: &str) -> bool {
 }
 /// The same for a text somebody types: its first letter decides, so that it does not turn around while more is written.
 pub fn starts_rtl(s: &str) -> bool {
-    s.chars().find(|c| c.is_alphabetic()).is_some_and(rtl_letter)
+    begins_rtl(s).unwrap_or(false)
+}
+/// What the first letter of a text says about it, if there is one.
+pub fn begins_rtl(s: &str) -> Option<bool> {
+    s.chars().find(|c| c.is_alphabetic()).map(rtl_letter)
 }
 fn rtl_letter(c: char) -> bool {
     matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}') && c.is_alphabetic()

@@ -1,4 +1,5 @@
 //! Windows that share a screen without lying on each other: who gets which part of it.
+use crate::aim::How;
 use crate::halves::{Room, Tree};
 use serde::{Deserialize, Serialize};
 
@@ -232,9 +233,8 @@ pub enum Way {
     Right,
     Down,
 }
-/// The place next to place `i` in that direction. Works for screens as well.
-pub fn beside(places: &[Place], i: usize, way: Way) -> Option<usize> {
-    let p = *places.get(i)?;
+/// Does `q` lie beside `p` in that direction? How far away, and how much of their sides face each other.
+pub(crate) fn facing(p: Place, q: Place, way: Way) -> Option<(i32, i32)> {
     let (axis, on) = match way {
         Way::Left => (0, false),
         Way::Right => (0, true),
@@ -242,12 +242,18 @@ pub fn beside(places: &[Place], i: usize, way: Way) -> Option<usize> {
         Way::Down => (1, true),
     };
     let across = 1 - axis;
-    let far = |q: &Place| if on { q[axis] - (p[axis] + p[axis + 2]) } else { p[axis] - (q[axis] + q[axis + 2]) };
-    let shared = |q: &Place| (p[across] + p[across + 2]).min(q[across] + q[across + 2]) - p[across].max(q[across]);
-    let aside = |q: &Place| ((p[across] * 2 + p[across + 2]) - (q[across] * 2 + q[across + 2])).abs();
+    let far = if on { q[axis] - (p[axis] + p[axis + 2]) } else { p[axis] - (q[axis] + q[axis + 2]) };
+    let shared = (p[across] + p[across + 2]).min(q[across] + q[across + 2]) - p[across].max(q[across]);
     // What only touches a corner is not beside it.
-    let next = |q: &Place| *q != p && far(q) >= 0 && shared(q) > 0;
-    places.iter().enumerate().filter(|(_, q)| next(q)).min_by_key(|(_, q)| (far(q), -shared(q), aside(q))).map(|(i, _)| i)
+    (q != p && far >= 0 && shared > 0).then_some((far, shared))
+}
+/// The place next to place `i` in that direction. Works for screens as well.
+pub fn beside(places: &[Place], i: usize, way: Way) -> Option<usize> {
+    let p = *places.get(i)?;
+    let across = usize::from(matches!(way, Way::Left | Way::Right));
+    let aside = |q: &Place| ((p[across] * 2 + p[across + 2]) - (q[across] * 2 + q[across + 2])).abs();
+    let next = |q: &Place| facing(p, *q, way).map(|(far, shared)| (far, -shared, aside(q)));
+    places.iter().enumerate().filter_map(|(i, q)| Some((next(q)?, i))).min().map(|n| n.1)
 }
 
 /// Somebody has changed the size of the window at place `i` by hand. How much the big one has from now on, if that is
@@ -359,6 +365,13 @@ impl Table {
         if let (Some(i), Some(j)) = (at(a), at(b)) {
             self.seats.swap(i, j);
             self.tree.swap(a, b);
+        }
+    }
+    /// It changes places with this one, or sits down beside it.
+    pub fn come(&mut self, h: isize, other: Option<isize>, how: How) {
+        match other {
+            Some(o) if how == How::Swap => self.swap(h, o),
+            _ => self.join(h, other, how != How::Before),
         }
     }
     /// It gives up its seat.

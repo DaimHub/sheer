@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # For `--measure`: count what this program itself keeps in memory, apart from what Windows needs to paint. Not in a release.
 count = []
+# For `--measure`: write down what the main thread is doing, again and again. Not in a release.
+samples = ["windows/Win32_System_Kernel"]
 
 [dependencies]
 smooth-core.workspace = true

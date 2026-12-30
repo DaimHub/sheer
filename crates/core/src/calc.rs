@@ -60,8 +60,8 @@ fn work_out(src: &str, comma: bool, points: bool, bare: bool) -> Option<f64> {
         (true, true) => ungroup(&s, '.', ','),
         (true, false) => s,
     };
-    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*").replace(" de ", "*").replace('²', "^2").replace('³', "^3");
-    let s = times(&s);
+    let s = s.replace(',', ".").replace('×', "*").replace('÷', "/").replace('²', "^2").replace('³', "^3");
+    let s = times(&parts(&s));
     if !s.chars().any(|c| c.is_ascii_digit() || c == 'e') && !s.contains("pi") {
         return None;
     }
@@ -73,6 +73,38 @@ fn work_out(src: &str, comma: bool, points: bool, bare: bool) -> Option<f64> {
     let mut p = P { c: whole.chars().collect(), i: 0, depth: 0 };
     let v = p.sum()?;
     (p.i == p.c.len() && v.is_finite()).then_some(v)
+}
+
+/// Between a part and the whole, `15% of 80` or `80 的 15%`, in all languages.
+const OF: &[&str] =
+    &["of", "de", "di", "z", "ze", "von", "van", "af", "av", "od", "no", "nuo", "din", "dari", "của", "του", "από", "от", "од", "від", "من", "از", "का", "की", "के", "এর", "ของ", "の", "的", "의"];
+/// `15% of 80` → `15%*80`, also where words are not kept apart, and `%15` → `15%`, as Turkish writes it.
+fn parts(s: &str) -> String {
+    let number = |c: char| c.is_ascii_digit() || c == '.';
+    let ends = |s: &str| s.trim_end().ends_with(|c: char| number(c) || matches!(c, '%' | ')'));
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let word = rest.find(|c: char| !c.is_alphabetic() && !joins(c)).unwrap_or(rest.len());
+        let digits = rest[c.len_utf8()..].find(|c| !number(c)).map_or(rest.len(), |i| i + c.len_utf8());
+        if c == '%' && digits > 1 && !ends(&out) {
+            out += &rest[1..digits];
+            out.push('%');
+            rest = &rest[digits..];
+        } else if word > 0 {
+            let behind = rest[word..].trim_start().starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '(' | '%'));
+            out += if OF.contains(&&rest[..word]) && ends(&out) && behind { "*" } else { &rest[..word] };
+            rest = &rest[word..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+/// The signs above and below the letters of Hindi, Bengali and Thai belong to the word.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{901}'..='\u{94d}' | '\u{981}'..='\u{9cd}' | '\u{e31}'..='\u{e4e}')
 }
 
 /// `3 x 4` → `3 * 4`. Anywhere else an x is a letter.
@@ -388,6 +420,39 @@ mod tests {
             assert_eq!(eval(bad, false, false), None, "{bad}");
         }
         assert_eq!((show(0.5, true), show(0.5, false), show(12.0, true)), ("0,5".into(), "0.5".into(), "12".into()));
+    }
+    #[test]
+    fn parts_of_a_whole() {
+        for (s, v) in [
+            ("15% von 80", "12"),
+            ("1/2 of 80", "40"),
+            ("15% of sqrt(16)", "0.6"),
+            ("(10+5)% of 80", "12"),
+            ("80の15%", "12"),
+            ("80의 15%", "12"),
+            ("80 का 15%", "12"),
+            ("۱۵٪ از ۸۰", "12"),
+            ("%15 × 80", "12"),
+            ("80+%20", "96"),
+            ("%5+%5", "0.1"),
+            ("15% of 80 of 2", "24"),
+        ] {
+            assert_eq!(eval(s, false, false).map(|v| show(v, false)).as_deref(), Some(v), "{s}");
+        }
+        for bad in ["of 80", "15% of", "80 %20", "8 do 10", "de", "%", "15% on 80", "%a", "15%of%80of"] {
+            assert_eq!(eval(bad, false, false), None, "{bad}");
+        }
+    }
+    /// What the search shows as an example can be typed like that.
+    #[test]
+    fn the_examples_of_every_language_are_right() {
+        for l in crate::i18n::locales() {
+            let text = l.text("15% of 80, 80+20%, 2*(3+4)");
+            for comma in [false, true] {
+                let all: Vec<_> = text.split([',', '،', '、']).map(|s| eval(s, comma, comma)).collect();
+                assert_eq!(all, [Some(12.0), Some(96.0), Some(14.0)], "{}: {text}", l.code);
+            }
+        }
     }
     #[test]
     fn it_remembers() {

@@ -1,5 +1,6 @@
 //! What comes again: every day, every second Tuesday, on the 5th of each month, every two hours from nine to six.
 use crate::date::{minutes, Date};
+use crate::i18n::{comma, counted, tr, weekday};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +13,32 @@ pub enum Unit {
 
 /// Monday to Friday.
 pub const WORK: u8 = 0b1_1111;
+
+/// What is counted between two of something that comes again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Each {
+    Minutes,
+    Hours,
+    Units(Unit),
+    WorkingDays,
+    /// Certain days of the week.
+    Weekdays,
+}
+impl Each {
+    /// Of one of the texts that `said` has.
+    pub fn of(en: &str) -> Each {
+        match en {
+            "every {} minutes" => Each::Minutes,
+            "every hour" | "every {} hours" => Each::Hours,
+            "on working days" => Each::WorkingDays,
+            "every {}" => Each::Weekdays,
+            "every day" | "every {} days" => Each::Units(Unit::Day),
+            "every week" | "every {} weeks" => Each::Units(Unit::Week),
+            "every month" | "every {} months" => Each::Units(Unit::Month),
+            _ => Each::Units(Unit::Year),
+        }
+    }
+}
 
 /// How often something comes again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +90,25 @@ impl Every {
     pub fn on(&self, d: Date) -> bool {
         d >= self.from && (d == self.from || self.after(d.add(-1)) == d)
     }
+    /// `every month`, `every Monday, Thursday`. `quickadd` understands what is said here, see `i18n::Again`.
+    pub fn said(&self) -> String {
+        let n = self.n as u64;
+        match (self.unit, n) {
+            (Unit::Day, 1) => tr("every day").into(),
+            (Unit::Day, _) => counted("every {} days", n),
+            (Unit::Week, 1) if self.days == WORK => tr("on working days").into(),
+            (Unit::Week, 1) if self.days != 0 => {
+                let days: Vec<_> = (0..7).filter(|d| self.days >> d & 1 == 1).map(weekday).collect();
+                tr("every {}").replace("{}", &days.join(comma()))
+            }
+            (Unit::Week, 1) => tr("every week").into(),
+            (Unit::Week, _) => counted("every {} weeks", n),
+            (Unit::Month, 1) => tr("every month").into(),
+            (Unit::Month, _) => counted("every {} months", n),
+            (Unit::Year, 1) => tr("every year").into(),
+            (Unit::Year, _) => counted("every {} years", n),
+        }
+    }
 }
 /// What comes again by the clock, on its days.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +120,14 @@ pub struct Round {
     pub hours: Option<(i64, i64)>,
 }
 impl Round {
+    /// `every 2 hours`, without the time of day.
+    pub fn said(&self) -> String {
+        match self.n as u64 {
+            60 => tr("every hour").into(),
+            n if n % 60 == 0 => counted("every {} hours", n / 60),
+            n => counted("every {} minutes", n),
+        }
+    }
     /// The one after that, in local seconds. `every` says on which days, without it on all of them.
     pub fn after(&self, at: i64, every: Option<Every>) -> i64 {
         let (day, next) = (Date::of(at), at.saturating_add(self.n.max(1) as i64 * 60));

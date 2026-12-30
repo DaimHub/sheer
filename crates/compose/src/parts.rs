@@ -90,7 +90,7 @@ impl Frame {
         self.visual.SetSize(v2(area.0, area.1))
     }
     /// The same, or where it is just fading.
-    pub fn seen(&self) -> Option<Rect> {
+    fn seen(&self) -> Option<Rect> {
         self.at.get().filter(|a| a.1.is_none_or(|end| Instant::now() < end)).map(|a| a.0)
     }
     /// Glides when it can be seen, otherwise appears in place.
@@ -117,32 +117,26 @@ impl Frame {
         }
         Ok(())
     }
+    /// Put it once more where it belongs, wherever it has got to.
+    pub fn settle(&self) -> Result<()> {
+        let Some(r) = self.at() else { return Ok(()) };
+        let i = self.line / 2.0;
+        Self::parts(r.inset(i, i)).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))
+    }
     fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
         Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(on), Duration::ZERO))
     }
     fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
         [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
     }
-    /// Draw in by `by` under a finger, and out again with 0.
-    pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
-        let i = self.line / 2.0 + by;
-        match (self.at(), on) {
-            (Some(r), Some(s)) => self.shape_to(r.inset(i, i), s),
-            _ => Ok(()),
-        }
-    }
     pub fn hide(&self, time: Duration) -> Result<()> {
-        self.hide_after(time, Duration::ZERO)
-    }
-    /// Wait a little before it fades: on the way over the gap to the next place it should not blink.
-    pub fn hide_after(&self, time: Duration, wait: Duration) -> Result<()> {
         let Some((r, end)) = self.at.get() else { return Ok(()) };
-        let gone = Instant::now() + wait + time;
+        let gone = Instant::now() + time;
         if end.is_some_and(|t| t <= gone) {
             return Ok(());
         }
         self.at.set(Some((r, Some(gone))));
-        fade(&self.visual, None, 0.0, time, wait)
+        fade(&self.visual, None, 0.0, time, Duration::ZERO)
     }
 }
 

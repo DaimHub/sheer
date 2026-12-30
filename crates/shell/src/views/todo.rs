@@ -2,7 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::date::{minutes, Date};
-use smooth_core::every::{Every, Round, Unit, WORK};
+use smooth_core::every::{Every, Round};
 use smooth_core::i18n::{capital, day_month, tr, weekday, weekday_short};
 use smooth_core::quickadd;
 use smooth_core::store::{Todo, MORNING};
@@ -40,37 +40,13 @@ pub fn when(st: &State, t: &Todo) -> String {
         false => day(st, d),
     }
 }
-/// `every month`, `every Monday, Thursday`.
-pub fn often(e: &Every) -> String {
-    let some = |form: &str| form.replace("{}", &e.n.to_string());
-    match (e.unit, e.n) {
-        (Unit::Day, 1) => tr("every day").into(),
-        (Unit::Day, _) => some(tr("every {} days")),
-        (Unit::Week, 1) if e.days == WORK => tr("on working days").into(),
-        (Unit::Week, 1) if e.days != 0 => {
-            let days: Vec<_> = (0..7).filter(|d| e.days >> d & 1 == 1).map(weekday).collect();
-            tr("every {}").replace("{}", &days.join(", "))
-        }
-        (Unit::Week, 1) => tr("every week").into(),
-        (Unit::Week, _) => some(tr("every {} weeks")),
-        (Unit::Month, 1) => tr("every month").into(),
-        (Unit::Month, _) => some(tr("every {} months")),
-        (Unit::Year, 1) => tr("every year").into(),
-        (Unit::Year, _) => some(tr("every {} years")),
-    }
-}
 /// `every 2 hours`, `every hour, 9:00–18:00`.
 pub fn round(st: &State, r: &Round) -> String {
-    let often = match r.n {
-        60 => tr("every hour").to_string(),
-        n if n % 60 == 0 => tr("every {} hours").replace("{}", &(n / 60).to_string()),
-        n => tr("every {} minutes").replace("{}", &n.to_string()),
-    };
-    r.hours.map_or(often.clone(), |(from, to)| format!("{often}, {}–{}", st.clock(from), st.clock(to)))
+    r.hours.map_or(r.said(), |(from, to)| format!("{}, {}–{}", r.said(), st.clock(from), st.clock(to)))
 }
 /// Both: `9:00 · every month`. Nothing without a time.
 pub fn about(st: &State, t: &Todo) -> String {
-    let every = t.bell.as_ref().and_then(|b| b.every.as_ref()).map(often);
+    let every = t.bell.as_ref().and_then(|b| b.every.as_ref()).map(Every::said);
     let round = t.bell.as_ref().and_then(|b| b.round.as_ref()).map(|r| round(st, r));
     [Some(when(st, t)), round, every].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -79,7 +55,7 @@ pub fn event(st: &State, text: &str) -> String {
     let Some(e) = quickadd::parse(text, st.now, st.day).filter(|e| e.named || e.minutes.is_some() || e.every.is_some()) else { return String::new() };
     let at = [(e.day != st.day).then(|| day(st, e.day)), e.minutes.map(|m| st.clock(m))].into_iter().flatten().collect::<Vec<_>>().join(" ");
     let at = if at.is_empty() { day(st, e.day) } else { at };
-    [Some(at), e.every.as_ref().map(often)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [Some(at), e.every.as_ref().map(Every::said)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 /// Moments to put something off to, and what they are called.
 pub fn later(st: &State) -> Vec<(String, i64)> {

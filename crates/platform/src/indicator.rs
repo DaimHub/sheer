@@ -79,6 +79,9 @@ fn alpha(h: HWND, a: u8) {
 }
 /// As Windows made it. Safe to call at any time, from any process.
 pub fn restore() {
+    if crate::util::on_trial() {
+        return;
+    }
     for h in all() {
         unsafe {
             let ex = GetWindowLongW(h, GWL_EXSTYLE);

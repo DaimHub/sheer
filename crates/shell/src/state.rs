@@ -28,7 +28,7 @@ use smooth_core::notice::{self, Stay};
 use smooth_core::pad::Pad;
 use smooth_core::phone::{Ask, Battery, Call, Note as PhoneNote, Signal};
 use smooth_core::pointer::{self, Ink};
-use smooth_core::release::{Release, Version};
+use smooth_core::release::{self, Release, Shown, Version, Which};
 use smooth_core::signs::Sign;
 use smooth_core::start::{StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
@@ -66,7 +66,7 @@ pub enum What {
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
-    Update,
+    Update(Which),
     /// Windows that were open before, and sets of them.
     Desk,
     /// Windows that share a screen.
@@ -924,6 +924,15 @@ impl Timer {
     pub fn over(&self) -> bool {
         !self.counts_up() && self.paused.is_none() && self.left().is_zero()
     }
+    /// In how many milliseconds it shows the next second, or is over.
+    pub fn turns(&self) -> u64 {
+        let left = self.left();
+        match left.subsec_millis() as u64 {
+            ms if self.counts_up() => 1002 - ms,
+            _ if left.is_zero() => 1,
+            ms => ms + 2,
+        }
+    }
     /// The time to show, and how much of the ring is full.
     pub fn shown(&self) -> (String, f32) {
         let left = self.left().as_secs_f32();
@@ -958,7 +967,7 @@ pub enum To {
     Thread(String),
     /// A session of Claude Code.
     Job(String),
-    Update,
+    Update(Which),
     Desk,
     Tiles,
     /// What is to be done, and it is time for this one of it.
@@ -1341,8 +1350,6 @@ pub struct Desks {
 }
 pub struct Run {
     pub resume: Resume,
-    /// Where it all was.
-    pub desk: Desk,
     pub shelf: Shelf,
     /// Which windows of the shelf these are.
     pub of: Vec<usize>,
@@ -1455,6 +1462,9 @@ impl Update {
     /// A version newer than this one.
     pub fn newer(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())
+    }
+    pub fn show(&self, which: Which) -> Shown<'_> {
+        release::show(which, Version::own(), release::own_notes(), self.release.as_ref())
     }
     pub fn busy(&self) -> bool {
         matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
@@ -1578,10 +1588,14 @@ pub struct State {
     dyes: (Color, Color),
     /// See `pointers`: for which colours, and in which size.
     pictures: RefCell<Option<Pictures>>,
+    /// See `strays`: which page of the settings that was, and with which settings.
+    strays: RefCell<Option<(Page, Config, bool)>>,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
     pub now: i64,
+    /// The same as of the last time the minute turned.
+    minute: i64,
     pub user: String,
     /// The typefaces there are, as of when the list was opened.
     pub fonts: Vec<String>,
@@ -1884,6 +1898,19 @@ impl State {
         }
         kept.as_ref().map(|k| k.2.clone()).unwrap_or_default()
     }
+    /// Whether anything that starts over with this page of the settings is not as at first. That takes a while to find out, and
+    /// the page asks with every picture of what moves on it.
+    pub fn strays(&self, p: Page) -> bool {
+        let mut kept = self.strays.borrow_mut();
+        match &*kept {
+            Some((page, cfg, strays)) if *page == p && *cfg == self.cfg => *strays,
+            _ => {
+                let strays = self.cfg.reset(&crate::views::settings::reset(p).1) != self.cfg;
+                *kept = Some((p, self.cfg.clone(), strays));
+                strays
+            }
+        }
+    }
     /// The edge the bar is at. Beside a program that has the taskbar it keeps out of that one's way.
     pub fn edge(&self) -> Edge {
         if self.other.is_some() {
@@ -1981,6 +2008,7 @@ impl State {
             deep: Palette::new(true, accent, COAL, cfg.look.deep()),
             dyes: (accent, COAL),
             pictures: Default::default(),
+            strays: Default::default(),
             window: cfg.general.window.into(),
             cfg,
             look,
@@ -1990,6 +2018,7 @@ impl State {
             contrast: None,
             accent,
             now,
+            minute: now,
             user: String::new(),
             fonts: vec![],
             user_picture: None,
@@ -2690,6 +2719,28 @@ impl State {
     pub fn alerts(&self, monitor: isize) -> bool {
         !self.blinking.is_empty() || self.tasks_on(monitor).iter().any(|t| self.alert(t))
     }
+    /// The minute turns. Returns when it did that last, so that whatever comes at a certain time is found once and only once. `now` says
+    /// nothing about that: whatever shows a time sets it.
+    pub fn next_minute(&mut self, now: i64) -> i64 {
+        self.now = now;
+        std::mem::replace(&mut self.minute, now)
+    }
+    /// What begins so soon that it is told now, for whoever wants that: when, what and where, and the address of a video call. `last`:
+    /// when that was asked before.
+    pub fn to_remind(&self, last: i64) -> Vec<(i64, &str, &str, Option<&String>)> {
+        let before = self.cfg.home.remind_minutes * 60;
+        if before == 0 {
+            return vec![];
+        }
+        let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str(), e.place.as_str(), e.link.as_ref()));
+        // Without a time they are kept at midnight. Those that come again are on other days too.
+        let days = Date::of((last + before).max(self.now - 300)).days()..=Date::of(self.now + before).days();
+        let own = self.own.iter().filter(|e| minutes(e.start) != 0);
+        let own = own.flat_map(|e| days.clone().filter_map(|d| Some((e.on(Date::from_days(d))?, e.title.as_str(), "", None))));
+        let mut all: Vec<_> = events.chain(own).filter(|e| smooth_core::date::soon(e.0, before, last, self.now)).collect();
+        all.sort_by_key(|e| e.0);
+        all
+    }
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
         let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str()));
@@ -2905,6 +2956,17 @@ pub mod tests {
         // The volume belongs to whoever turns it, wherever they look.
         st.volume_until = Some(until);
         assert_eq!([st.live(1), st.live(2)], [Live::Volume, Live::Volume]);
+    }
+    /// Once a second, and neither before nor long after it says something else.
+    #[test]
+    fn a_timer_is_looked_at_when_it_shows_another_second() {
+        for (total, ms) in [0, 90].into_iter().flat_map(|t| (3..5000).step_by(7).map(move |ms| (t, ms))).filter(|t| t.1 % 1000 != 0) {
+            let at = |ms: u64| Timer { paused: Some(Duration::from_millis(ms)), total, ..Timer::new(90, false) };
+            let after = |wait: u64| at(if total == 0 { ms + wait } else { ms.saturating_sub(wait) }).shown().0;
+            let turns = at(ms).turns();
+            assert_eq!(after(0), after(turns.saturating_sub(3)), "{total}: {ms} ms, looked at after {turns}");
+            assert_ne!(after(0), after(turns), "{total}: {ms} ms, looked at after {turns}");
+        }
     }
     #[test]
     fn a_stopwatch_counts_up_and_never_ends() {
@@ -3278,6 +3340,60 @@ pub mod tests {
         assert_eq!(st.next_event(), Some((d.at(23 * 60 + 40), "Walk")));
         st.own = vec![daily(d.add(-20).at(15))];
         assert_eq!(st.next_event(), Some((d.add(1).at(15), "Walk")));
+    }
+    /// Whatever else sets the time in between, when several begin at once, when one comes every week, and when the computer slept for a
+    /// while: each event is told about once, at the minute for which somebody wants that.
+    #[test]
+    fn everything_that_begins_is_told_about_once() {
+        let mut dice = 5u32;
+        let mut roll = |n: i64| {
+            dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (dice >> 16) as i64 % n
+        };
+        let (mut all, mut at_once) = (0, 0);
+        for _ in 0..150 {
+            let mut st = State::new(Config::default(), Default::default());
+            let d = Date::new(2026, 10, 20).add(roll(60));
+            st.cfg.home.remind_minutes = [0, 5, 10, 60, 1440][roll(5) as usize];
+            let before = st.cfg.home.remind_minutes * 60;
+            let times = [d.at(1 + roll(1439)), d.add(1).at(1 + roll(1439)), d.add(1).at(30), d.add(2).at(9 * 60)];
+            st.events = (0..roll(6)).map(|n| Event { title: format!("e{n}"), place: String::new(), start: times[roll(4) as usize], end: 0, all_day: roll(6) == 0, link: None }).collect();
+            for n in 0..roll(6) {
+                let first = times[roll(4) as usize] - roll(3) * 7 * smooth_core::date::DAY;
+                let every = (roll(2) == 0).then(|| Every::new(1 + roll(2) as u16, [Unit::Day, Unit::Week][roll(2) as usize], 0, Date::of(first)));
+                // Without a time it is kept at midnight, and nobody is told.
+                let start = if roll(6) == 0 { Date::of(first).at(0) } else { first };
+                st.own.push(OwnEvent { title: format!("o{n}"), start, every });
+            }
+            let begin = d.at(roll(1440));
+            st.next_minute(begin);
+            let (mut now, mut turns, mut told) = (begin, vec![], vec![]);
+            while now < begin + 2 * smooth_core::date::DAY {
+                now += if roll(200) == 0 { 60 * (1 + roll(600)) } else { 60 };
+                match roll(3) {
+                    // A clock with seconds, right before the minute turns, or a panel that opens some time.
+                    0 => st.now = now,
+                    1 => st.now = now - roll(60),
+                    _ => {}
+                }
+                let last = st.next_minute(now);
+                turns.push(now);
+                let due = st.to_remind(last);
+                assert!(due.is_sorted_by_key(|e| e.0));
+                at_once += (due.len() > 1) as u32;
+                told.extend(due.into_iter().map(|e| (now, e.0, e.1.to_string())));
+            }
+            let days = || (-1..5).map(|n| d.add(n));
+            let own = st.own.iter().filter(|e| minutes(e.start) != 0).flat_map(|e| days().filter_map(|d| Some((e.on(d)?, e.title.clone()))));
+            let starts = st.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.clone())).chain(own);
+            let due = |start: i64| turns.iter().copied().find(|t| *t >= start - before).filter(|t| before > 0 && start - before > begin && start > *t - 300);
+            let mut wanted: Vec<_> = starts.filter_map(|(start, title)| Some((due(start)?, start, title))).collect();
+            wanted.sort();
+            told.sort();
+            assert_eq!(told, wanted, "{} minutes before, from {begin}", before / 60);
+            all += told.len();
+        }
+        assert!(all > 200 && at_once > 20, "{all} in all, {at_once} times several at once");
     }
     #[test]
     fn files_on_their_way_make_room_for_the_music() {

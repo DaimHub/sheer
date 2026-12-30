@@ -75,6 +75,19 @@ impl Rect {
     pub fn center(&self, w: f32, h: f32) -> Rect {
         rect(self.cx() - w / 2.0, self.cy() - h / 2.0, w, h)
     }
+    /// Whether that is the next one: in the same line, in the same column or in the same grid, and not far away. What lies on the
+    /// other is not next to it. Things no further apart than `near` are never too far from each other.
+    pub fn beside(&self, o: &Rect, near: f32) -> bool {
+        // What both have of a side, or the gap between them as less than nothing.
+        let shared = |a: (f32, f32), b: (f32, f32)| a.1.min(b.1) - a.0.max(b.0);
+        let (x, y) = (shared((self.x, self.right()), (o.x, o.right())), shared((self.y, self.bottom()), (o.y, o.bottom())));
+        if x >= self.w.min(o.w) / 2.0 && y >= self.h.min(o.h) / 2.0 {
+            return false;
+        }
+        let far = near.max(self.w.max(self.h).min(o.w.max(o.h)));
+        let same = (self.w - o.w).abs() <= 2.0 && (self.h - o.h).abs() <= 2.0;
+        x.min(y) >= -far && (same || y >= self.h.max(o.h) * 0.75 || x >= self.w.max(o.w) * 0.75)
+    }
 }
 
 #[cfg(test)]
@@ -85,5 +98,26 @@ mod tests {
         let r = rect(10.0, 5.0, 30.0, 20.0);
         assert_eq!(r.mirror(100.0), rect(60.0, 5.0, 30.0, 20.0));
         assert_eq!(r.mirror(100.0).mirror(100.0), r);
+    }
+    #[test]
+    fn what_lies_beside_what() {
+        let sign = rect(100.0, 2.0, 60.0, 24.0);
+        let next = |r: Rect| {
+            assert_eq!(sign.beside(&r, 40.0), r.beside(&sign, 40.0), "{r:?} is as far from it as it is from that");
+            sign.beside(&r, 40.0)
+        };
+        // Along a line, whatever their width, and a little higher or lower ones too.
+        assert!(next(rect(164.0, 2.0, 60.0, 24.0)) && next(rect(164.0, 2.0, 300.0, 24.0)) && next(rect(70.0, 4.0, 22.0, 20.0)));
+        // They may share an edge, or a little more than that.
+        assert!(next(rect(160.0, 2.0, 24.0, 24.0)) && next(rect(156.0, 2.0, 24.0, 24.0)));
+        // Below each other, and in a grid across its corners.
+        assert!(next(rect(100.0, 30.0, 60.0, 90.0)) && next(rect(164.0, 30.0, 60.0, 24.0)));
+        // At the other end of the line, or where nothing lines up.
+        assert!(!next(rect(400.0, 2.0, 60.0, 24.0)) && !next(rect(164.0, 30.0, 90.0, 24.0)) && !next(rect(164.0, 2.0, 60.0, 90.0)));
+        // On it, all around it, and where it is itself.
+        assert!(!next(rect(140.0, 6.0, 16.0, 16.0)) && !next(rect(90.0, 0.0, 400.0, 30.0)) && !next(sign));
+        // Large ones have more room between them than small ones.
+        let (card, dot) = (rect(0.0, 0.0, 300.0, 200.0), rect(0.0, 0.0, 30.0, 30.0));
+        assert!(card.beside(&card.offset(390.0, 0.0), 40.0) && !dot.beside(&dot.offset(120.0, 0.0), 40.0));
     }
 }

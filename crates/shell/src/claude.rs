@@ -199,10 +199,7 @@ impl App {
         // Windows can hand a console over to a terminal, which then has nothing to do with what runs in it.
         let found = own.unwrap_or_else(|| all(&|w| util::file_stem(&w.exe).eq_ignore_ascii_case("WindowsTerminal")));
         match smooth_core::tasks::to_show(&found, self.st.active) {
-            Some(w) => {
-                self.close(false);
-                wins::activate(w);
-            }
+            Some(w) => self.go_to(w),
             None => self.say(t.name(), tr("Its window was not found")),
         }
     }

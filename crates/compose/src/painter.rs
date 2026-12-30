@@ -84,10 +84,10 @@ pub(crate) fn system() -> Family {
     ("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())
 }
 
-/// The size of a line of text, by its text, size, weight and digits.
-type Widths = HashMap<(String, u32, u16, char), (f32, f32)>;
+/// The size of a line of text and how far below its middle the letters stand, by its text, size, weight and digits.
+type Widths = HashMap<(String, u32, u16, char), (f32, f32, f32)>;
 /// Paragraphs by their text, size, weight and width.
-type Paras = HashMap<(String, u32, u16, u32), Rc<Para>>;
+type Paras = HashMap<(String, u32, u16, u32, bool), Rc<Para>>;
 
 /// A paragraph the way it is broken into rows, to draw it and to find places in it. Positions count characters.
 pub struct Para {
@@ -96,12 +96,15 @@ pub struct Para {
     pub(crate) layout: IDWriteTextLayout,
     /// Where each character begins in UTF-16, and where the last one ends.
     pub(crate) units: Vec<u32>,
-    /// The left edge of each character in its row, and the end of the last one. A paragraph with text that runs from
-    /// right to left has none: there it takes Windows to say what stands where.
+    /// How far each character is from where its row begins, and the end of the last one.
     edges: Vec<f32>,
+    /// Some of it runs the other way than the rest. There it takes Windows to say what stands where.
+    mixed: bool,
+    /// Read from right to left, and so its rows begin at the right edge.
+    pub rtl: bool,
     pub rows: Vec<Row>,
     /// How wide it may get, or is with a word that does not fit.
-    pub(crate) w: f32,
+    pub w: f32,
     pub h: f32,
 }
 /// A number that has not been used before.
@@ -116,6 +119,8 @@ pub struct Row {
     pub to: usize,
     pub y: f32,
     pub h: f32,
+    /// How wide what stands in it is.
+    pub w: f32,
 }
 /// The lines a text was broken into.
 fn lines(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
@@ -129,7 +134,7 @@ fn lines(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
     Ok(all)
 }
 impl Para {
-    fn new(layout: IDWriteTextLayout, text: &str) -> Result<Para> {
+    fn new(layout: IDWriteTextLayout, text: &str, rtl: bool) -> Result<Para> {
         let mut units = vec![0];
         units.extend(text.chars().scan(0, |n, c| {
             *n += c.len_utf16() as u32;
@@ -142,12 +147,14 @@ impl Para {
             parts.resize(n as usize, DWRITE_CLUSTER_METRICS::default());
             layout.GetClusterMetrics(Some(&mut parts), &mut n)?;
         }
-        let (mut u, mut y, mut rows) = (0, 0.0, vec![]);
+        let (mut u, mut y, mut rows, mut stops) = (0, 0.0, vec![], vec![]);
         for (i, l) in lines.iter().enumerate() {
             let end = u + l.length;
             // A word that is longer than a row leaves no space to stand before.
             let to = if i + 1 == lines.len() { place(end) } else { place(end - l.trailingWhitespaceLength.max(1)) };
-            rows.push(Row { from: place(u), to: to.max(place(u)), y, h: l.height });
+            rows.push(Row { from: place(u), to: to.max(place(u)), y, h: l.height, w: 0.0 });
+            // The spaces at its end do not count for its width.
+            stops.push(end - l.trailingWhitespaceLength);
             y += l.height;
             u = end;
         }
@@ -155,59 +162,109 @@ impl Para {
             return Err(Error::empty());
         }
         const RIGHT_TO_LEFT: u16 = 1 << 4;
+        let mixed = parts.iter().any(|p| (p._bitfield & RIGHT_TO_LEFT != 0) != rtl);
         let mut edges = vec![];
-        if !parts.iter().any(|p| p._bitfield & RIGHT_TO_LEFT != 0) {
-            let (mut u, mut x, mut row) = (0, 0.0, 0);
-            for p in &parts {
-                while rows.get(row + 1).is_some_and(|r: &Row| units[r.from] <= u) {
-                    (row, x) = (row + 1, 0.0);
-                }
-                let n = p.length as u32;
-                // Several characters in one sign share its width.
-                edges.extend(units[place(u)..place(u + n)].iter().map(|c| x + p.width * (c - u) as f32 / n as f32));
-                x += p.width;
-                u += n;
+        let (mut u, mut x, mut row) = (0, 0.0, 0);
+        for p in &parts {
+            while rows.get(row + 1).is_some_and(|r: &Row| units[r.from] <= u) {
+                (row, x) = (row + 1, 0.0);
             }
-            edges.push(x);
+            let n = p.length as u32;
+            // Several characters in one sign share its width.
+            edges.extend(units[place(u)..place(u + n)].iter().map(|c| x + p.width * (c - u) as f32 / n as f32));
+            x += p.width;
+            if u < stops[row] {
+                rows[row].w = x;
+            }
+            u += n;
         }
-        let w = edges.iter().copied().fold(unsafe { layout.GetMaxWidth() }, f32::max);
-        Ok(Para { id: number(), layout, units, edges, rows, w, h: y })
+        edges.push(x);
+        // What is too long goes over the edge at the end of the row, and only one of the two is the right one.
+        let w = edges.iter().copied().filter(|_| !rtl).fold(unsafe { layout.GetMaxWidth() }, f32::max);
+        Ok(Para { id: number(), layout, units, edges, mixed, rtl, rows, w, h: y })
+    }
+    /// How wide the text in it is, which is less than it may get.
+    pub fn wide(&self) -> f32 {
+        self.rows.iter().map(|r| r.w).fold(0.0, f32::max)
     }
     /// Which row a place is in.
     pub fn row(&self, at: usize) -> usize {
         self.rows.iter().rposition(|r| r.from <= at).unwrap_or(0)
     }
-    /// The left edge of a character.
+    /// Where the caret stands in front of a character. This and all that follows counts from the left edge, whichever way
+    /// the text is read.
     pub fn x(&self, at: usize) -> f32 {
         let at = at.min(self.units.len() - 1);
-        self.edges.get(at).copied().unwrap_or_else(|| {
+        let far = self.edges.get(at).copied().unwrap_or(0.0);
+        let r = self.rows[self.row(at)];
+        // The ends are at the edges, also when the first or the last word runs the other way.
+        if self.mixed && at > r.from && at < r.to {
+            // Behind the character before it, as that is where the next one goes.
             let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-            let _ = unsafe { self.layout.HitTestTextPosition(self.units[at], false, &mut x, &mut y, &mut m) };
-            x
-        })
+            if unsafe { self.layout.HitTestTextPosition(self.units[at - 1], true, &mut x, &mut y, &mut m) }.is_ok() {
+                return x;
+            }
+        }
+        if self.rtl {
+            self.w - far
+        } else {
+            far
+        }
     }
     /// The place in a row that is nearest to `x`.
     pub fn at(&self, row: usize, x: f32) -> usize {
         let Some(r) = self.rows.get(row) else { return 0 };
-        if !self.edges.is_empty() {
-            return (r.from..=r.to).min_by(|a, b| (self.x(*a) - x).abs().total_cmp(&(self.x(*b) - x).abs())).unwrap_or(r.from);
+        let far = if self.rtl { self.w - x } else { x };
+        if self.mixed && far > 0.0 && far < r.w {
+            let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+            if unsafe { self.layout.HitTestPoint(x, r.y + r.h / 2.0, &mut trail, &mut inside, &mut m) }.is_ok() {
+                let u = m.textPosition + if trail.as_bool() { m.length } else { 0 };
+                return self.units.partition_point(|x| *x < u).between(r.from, r.to);
+            }
         }
-        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-        if unsafe { self.layout.HitTestPoint(x, r.y + r.h / 2.0, &mut trail, &mut inside, &mut m) }.is_err() {
-            return r.from;
-        }
-        let u = m.textPosition + if trail.as_bool() { m.length } else { 0 };
-        self.units.partition_point(|x| *x < u).between(r.from, r.to)
+        let away = |at: usize| (self.edges.get(at).copied().unwrap_or(0.0) - far).abs();
+        (r.from..=r.to).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(r.from)
     }
-    /// What the characters from `a` to `b` cover, row by row.
+    /// What the characters from `a` to `b` cover, row by row. There are several pieces where words run in both directions.
     pub fn covers(&self, a: usize, b: usize) -> Vec<Rect> {
         let rows = self.rows.iter().filter(|r| a <= r.to && b > r.from);
-        rows.map(|r| {
-            let (l, e) = (self.x(a.max(r.from)), self.x(b.min(r.to)));
-            rect(l.min(e), r.y, (e - l).abs(), r.h)
+        rows.flat_map(|r| {
+            let (a, b) = (a.max(r.from), b.min(r.to));
+            let mut all = if self.mixed { stretches(&self.layout, self.units[a], self.units[b]) } else { vec![] };
+            if all.is_empty() {
+                let (l, e) = (self.x(a), self.x(b));
+                all.push((l.min(e), l.max(e)));
+            }
+            all.into_iter().map(|(l, e)| rect(l, r.y, e - l, r.h))
         })
         .collect()
     }
+}
+/// Where a part of one row is, in as many pieces as there are changes of direction: their left and right edges.
+fn stretches(l: &IDWriteTextLayout, from: u32, to: u32) -> Vec<(f32, f32)> {
+    if from >= to {
+        return vec![];
+    }
+    // Never more pieces than characters.
+    let mut found = vec![DWRITE_HIT_TEST_METRICS::default(); (to - from) as usize];
+    let mut n = 0;
+    if unsafe { l.HitTestTextRange(from, to - from, 0.0, 0.0, Some(&mut found), &mut n) }.is_err() {
+        return vec![];
+    }
+    let mut all: Vec<(f32, f32)> = vec![];
+    for m in found.iter().take(n as usize) {
+        let (mut left, mut right) = (m.left, m.left + m.width);
+        // Pieces that touch are one.
+        all.retain(|p| {
+            let touch = p.0 <= right + 0.5 && left <= p.1 + 0.5;
+            if touch {
+                (left, right) = (left.min(p.0), right.max(p.1));
+            }
+            !touch
+        });
+        all.push((left, right));
+    }
+    all
 }
 
 /// Typefaces out of files that are part of the program.
@@ -417,9 +474,9 @@ impl Shared {
             Ok(l)
         }
     }
-    fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
+    fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>, rtl: bool) -> Result<IDWriteTextLayout> {
         unsafe {
-            let f = self.format(size, weight, Align::Left, wrap.is_some(), false, false)?;
+            let f = self.format(size, weight, Align::Left, wrap.is_some(), false, rtl)?;
             let l = self.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
             l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
             Ok(l)
@@ -427,48 +484,48 @@ impl Shared {
     }
     /// Width and height of one line, or of a wrapped paragraph.
     pub fn measure(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> (f32, f32) {
-        self.measured(text, size, weight, wrap, self.zero.get())
+        let (w, h, _) = self.measured(text, size, weight, wrap, self.zero.get());
+        (w, h)
     }
-    fn measured(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>, zero: char) -> (f32, f32) {
+    /// How far below the middle of the line its letters stand.
+    pub fn baseline(&self, text: &str, size: f32, weight: u16) -> f32 {
+        self.measured(text, size, weight, None, self.zero.get()).2
+    }
+    fn measured(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>, zero: char) -> (f32, f32, f32) {
         let key = (text.to_string(), (size * 100.0) as u32, weight, zero);
         if let Some(m) = self.widths.borrow().get(&key).filter(|_| wrap.is_none()) {
             return *m;
         }
         let mut m = DWRITE_TEXT_METRICS::default();
-        let Ok(()) = self.layout(&shown(text, zero, false), size, weight, wrap).and_then(|l| unsafe { l.GetMetrics(&mut m) }) else { return (0.0, 0.0) };
-        let out = (m.widthIncludingTrailingWhitespace, m.height);
-        if wrap.is_none() {
-            let mut w = self.widths.borrow_mut();
-            if w.len() > 2000 {
-                w.clear();
-            }
-            w.insert(key, out);
+        let Ok(l) = self.layout(&shown(text, zero, false), size, weight, wrap, false).and_then(|l| unsafe { l.GetMetrics(&mut m) }.map(|()| l)) else { return (0.0, 0.0, 0.0) };
+        let (w, h) = (m.widthIncludingTrailingWhitespace, m.height);
+        if wrap.is_some() {
+            return (w, h, 0.0);
         }
+        // Both are asked for again with every picture, so it is worth it to find them out together.
+        let (mut line, mut n) = ([DWRITE_LINE_METRICS::default()], 0);
+        let ok = unsafe { l.GetLineMetrics(Some(&mut line), &mut n) };
+        let out = (w, h, if ok.is_ok() { line[0].baseline - line[0].height / 2.0 } else { 0.0 });
+        let mut all = self.widths.borrow_mut();
+        if all.len() > 2000 {
+            all.clear();
+        }
+        all.insert(key, out);
         out
     }
-    /// A paragraph of this width. While somebody writes, only the one that changes is laid out again.
-    pub fn para(&self, text: &str, size: f32, weight: u16, w: f32) -> Option<Rc<Para>> {
-        let key = (text.to_string(), (size * 100.0) as u32, weight, (w * 100.0) as u32);
+    /// A paragraph of this width. While somebody writes, only the one that changes is laid out again. `rtl`: how it is read.
+    pub fn para(&self, text: &str, size: f32, weight: u16, w: f32, rtl: bool) -> Option<Rc<Para>> {
+        let key = (text.to_string(), (size * 100.0) as u32, weight, (w * 100.0) as u32, rtl);
         if let Some(p) = self.paras.borrow().get(&key) {
             return Some(p.clone());
         }
-        let p = Rc::new(self.layout(text, size, weight, Some(w)).and_then(|l| Para::new(l, text)).ok()?);
+        let p = Rc::new(self.layout(text, size, weight, Some(w), rtl).and_then(|l| Para::new(l, text, rtl)).ok()?);
         let mut all = self.paras.borrow_mut();
         if all.len() > 3000 {
             all.clear();
         }
         all.insert(key, p.clone());
         Some(p)
-    }
-    /// How far below the middle of the line its letters stand.
-    pub fn baseline(&self, text: &str, size: f32, weight: u16) -> f32 {
-        let (mut m, mut n) = ([DWRITE_LINE_METRICS::default()], 0);
-        let ok = self.layout(text, size, weight, None).and_then(|l| unsafe { l.GetLineMetrics(Some(&mut m), &mut n) });
-        if ok.is_ok() {
-            m[0].baseline - m[0].height / 2.0
-        } else {
-            0.0
-        }
     }
     /// One line of what somebody types, with its own digits. It is exactly as wide as the text, so that places in it count
     /// from its left edge. `rtl`: how it is read.
@@ -507,29 +564,8 @@ impl Shared {
     /// Where the characters from `from` to `to` are: left and right edges, counted from the left edge of a typed line. There
     /// are several pieces where words run in both directions.
     pub fn pieces(&self, text: &str, size: f32, weight: u16, (from, to): (usize, usize), rtl: bool) -> Vec<(f32, f32)> {
-        let units = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>();
-        let (at, end) = (units(from), units(to));
-        let Some((l, _)) = self.line(text, size, weight, rtl).ok().filter(|_| at < end) else { return vec![] };
-        // Never more pieces than characters.
-        let mut found = vec![DWRITE_HIT_TEST_METRICS::default(); end - at];
-        let mut n = 0;
-        if unsafe { l.HitTestTextRange(at as u32, (end - at) as u32, 0.0, 0.0, Some(&mut found), &mut n) }.is_err() {
-            return vec![];
-        }
-        let mut all: Vec<(f32, f32)> = vec![];
-        for m in found.iter().take(n as usize) {
-            let (mut left, mut right) = (m.left, m.left + m.width);
-            // Pieces that touch are one.
-            all.retain(|p| {
-                let touch = p.0 <= right + 0.5 && left <= p.1 + 0.5;
-                if touch {
-                    (left, right) = (left.min(p.0), right.max(p.1));
-                }
-                !touch
-            });
-            all.push((left, right));
-        }
-        all
+        let units = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>() as u32;
+        self.line(text, size, weight, rtl).map_or(vec![], |(l, _)| stretches(&l, units(from), units(to)))
     }
     /// Which character of a typed line is at `x`, counted from its left edge.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32, rtl: bool) -> usize {
@@ -584,9 +620,16 @@ impl Bitmap {
     }
 }
 
+/// What a view has said so far.
+#[derive(Default)]
+pub(crate) struct Said {
+    pub pieces: Vec<Piece>,
+    /// The plain shapes that hide what lies behind them, also where nobody looks. In pixels.
+    plain: Vec<(Rect, Color)>,
+}
 /// Takes down what a view says there is, to be drawn when it is known what of it is new.
 pub struct Painter<'a> {
-    pieces: &'a RefCell<Vec<Piece>>,
+    said: &'a RefCell<Said>,
     shared: &'a Shared,
     /// Where its area begins, in pixels.
     base: (f32, f32),
@@ -614,9 +657,9 @@ pub(crate) fn v2(x: f32, y: f32) -> Vector2 {
 }
 
 impl<'a> Painter<'a> {
-    pub(crate) fn new(pieces: &'a RefCell<Vec<Piece>>, shared: &'a Shared, scale: f32, size: (f32, f32), seen: Rect) -> Self {
+    pub(crate) fn new(said: &'a RefCell<Said>, shared: &'a Shared, scale: f32, size: (f32, f32), seen: Rect) -> Self {
         let halo = Color::BLACK.alpha(0.0);
-        Self { pieces, shared, base: (0.0, 0.0), scale, size, halo, shows: 1.0, seen, clips: vec![], clip: None, mirrored: false, verbatim: Cell::new(false), exact: Cell::new(false) }
+        Self { said, shared, base: (0.0, 0.0), scale, size, halo, shows: 1.0, seen, clips: vec![], clip: None, mirrored: false, verbatim: Cell::new(false), exact: Cell::new(false) }
     }
     /// Lay everything out from right to left. Who draws goes on counting from the left; only here it is turned around.
     /// Pictures, rings and the letters themselves stay as they are.
@@ -688,13 +731,30 @@ impl<'a> Painter<'a> {
         let at = self.px(draw.reach()).both(&self.px(self.seen));
         if !at.none() {
             let sum = draw.sum(self.base, self.clip.as_ref(), self.shared.age.get());
-            self.pieces.borrow_mut().push(Piece { draw, base: self.base, clip: self.clip.clone(), mark: Mark { sum, at } });
+            self.said.borrow_mut().pieces.push(Piece { draw, base: self.base, clip: self.clip.clone(), mark: Mark { sum, at } });
         }
     }
     fn dim(&self, col: Color) -> Color {
         col.alpha(col.a * self.shows)
     }
+    /// What colour `a` lies on, unless that is the glass.
+    pub fn under(&self, a: Rect) -> Option<Color> {
+        let a = self.real(a);
+        let covers = |b: &Rect| (a.right().min(b.right()) - a.x.max(b.x)).max(0.0) * (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0) > 0.6 * a.w * a.h;
+        self.said.borrow().plain.iter().rfind(|p| covers(&p.0)).map(|p| p.1)
+    }
+    /// Where it is on the whole picture, in pixels.
+    fn real(&self, a: Rect) -> Rect {
+        let (a, k) = (self.at(a), self.scale);
+        rect(a.x * k + self.base.0, a.y * k + self.base.1, a.w * k, a.h * k)
+    }
+    fn hides(&self, a: Rect, col: Color) {
+        if col.a * self.shows >= 0.5 {
+            self.said.borrow_mut().plain.push((self.real(a), col));
+        }
+    }
     pub fn fill(&self, a: Rect, radius: f32, col: Color) {
+        self.hides(a, col);
         if col.a > 0.0 && a.w > 0.0 && a.h > 0.0 && self.sees(a) {
             self.put(Draw::Fill { a: self.at(a), radius: self.corner(a, radius), col: self.dim(col) });
         }
@@ -711,6 +771,7 @@ impl<'a> Painter<'a> {
         self.put(Draw::Stroke { a: self.at(a), radius: self.corner(a, radius), width, col: self.dim(col) });
     }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
+        self.hides(rect(x, y, 0.0, 0.0).inset(-radius, -radius), col);
         self.put(Draw::Circle { x: self.at_x(x), y, radius, col: self.dim(col) });
     }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
@@ -743,7 +804,7 @@ impl<'a> Painter<'a> {
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
         if let Some(cut) = self.shared.cut.borrow_mut().as_mut() {
-            let (w, h) = self.shared.measured(s, t.size, t.weight, t.wrap.then_some(a.w), self.zero());
+            let (w, h, _) = self.shared.measured(s, t.size, t.weight, t.wrap.then_some(a.w), self.zero());
             if a.w > 0.0 && if t.wrap { h > a.h + 0.5 } else { w > a.w + 0.05 } {
                 cut.insert(s.to_string());
             }
@@ -768,7 +829,20 @@ impl<'a> Painter<'a> {
             self.put(Draw::Typed { s: s.to_string(), a: at, size, weight, col: self.dim(col), halo: self.halo, rtl });
         }
     }
-    /// A paragraph with its upper left corner at this point.
+    /// What belongs to a text that begins at the edge: where this is when it stands there with another one, that is read as
+    /// told and may begin at the other edge than the layout.
+    pub fn beside(&self, rtl: bool, r: Rect) -> Rect {
+        if rtl == self.mirrored {
+            r
+        } else {
+            r.mirror(self.size.0)
+        }
+    }
+    /// A part of a paragraph, as that counts it, when the paragraph is at this point.
+    pub fn within(&self, para: &Para, x: f32, y: f32, r: Rect) -> Rect {
+        rect(if self.mirrored { x + para.w - r.right() } else { x + r.x }, y + r.y, r.w, r.h)
+    }
+    /// A paragraph with its upper corner at this point.
     pub fn para(&self, para: &Rc<Para>, x: f32, y: f32, col: Color) {
         self.para_with(para, x, y, col, &[]);
     }
@@ -837,8 +911,8 @@ mod tests {
     }
     #[test]
     fn one_number_rounds_every_corner() {
-        let (sh, pieces) = (shared(), RefCell::new(vec![]));
-        let p = Painter::new(&pieces, &sh, 1.0, (400.0, 400.0), rect(0.0, 0.0, 400.0, 400.0));
+        let (sh, said) = (shared(), RefCell::default());
+        let p = Painter::new(&said, &sh, 1.0, (400.0, 400.0), rect(0.0, 0.0, 400.0, 400.0));
         let (card, line, dot, face) = (rect(0.0, 0.0, 200.0, 40.0), rect(0.0, 0.0, 200.0, 4.0), rect(0.0, 0.0, 3.4, 5.0), rect(0.0, 0.0, 34.0, 34.0));
         let round = |part: f32| {
             sh.set_corners(part);
@@ -857,7 +931,7 @@ mod tests {
     fn places_in_a_paragraph() {
         let sh = shared();
         let text = "Le café 🙂 du matin, puis du pain et du beurre pour tout le monde";
-        let p = sh.para(text, 14.0, 400, 120.0).unwrap();
+        let p = sh.para(text, 14.0, 400, 120.0, false).unwrap();
         let n = text.chars().count();
         assert!(p.rows.len() > 2, "{:?}", p.rows);
         assert_eq!((p.rows[0].from, p.rows.last().unwrap().to), (0, n));
@@ -880,7 +954,80 @@ mod tests {
         assert_eq!(all.len(), p.rows.len());
         assert!((all[0].x - p.x(2)).abs() < 0.1 && all[1].x.abs() < 1.0);
         assert!(p.covers(3, 3).iter().all(|r| r.w == 0.0));
-        assert!(Rc::ptr_eq(&p, &sh.para(text, 14.0, 400, 120.0).unwrap()));
+        assert!(Rc::ptr_eq(&p, &sh.para(text, 14.0, 400, 120.0, false).unwrap()));
+    }
+    #[test]
+    fn a_paragraph_from_right_to_left() {
+        let sh = shared();
+        let text = "اشتر الخبز والجبن من السوق قبل أن يغلق هذا المساء";
+        let p = sh.para(text, 14.0, 400, 120.0, true).unwrap();
+        assert!(p.rows.len() > 1 && p.rows.iter().all(|r| r.w > 20.0 && r.w <= 120.0), "{:?}", p.rows);
+        for (i, r) in p.rows.iter().enumerate() {
+            // It begins at the right edge, and what follows is further to the left.
+            assert!((p.x(r.from) - 120.0).abs() < 0.1 && (p.x(r.to) - 120.0 + r.w).abs() < 0.1, "{} and {} in {r:?}", p.x(r.from), p.x(r.to));
+            assert!((r.from..r.to).all(|at| p.x(at + 1) < p.x(at)));
+            assert_eq!((p.at(i, 999.0), p.at(i, -50.0)), (r.from, r.to));
+            assert!((r.from..=r.to).all(|at| p.at(i, p.x(at)) == at));
+        }
+        let all = p.covers(2, text.chars().count());
+        assert_eq!(all.len(), p.rows.len());
+        assert!((all[0].right() - p.x(2)).abs() < 0.1 && (all[1].right() - 120.0).abs() < 0.1);
+        assert!((p.wide() - p.rows.iter().map(|r| r.w).fold(0.0, f32::max)).abs() < 0.1);
+        // A name in Latin letters is one piece, right behind the word before it.
+        let p = sh.para("هذا Smooth هنا", 14.0, 400, 300.0, true).unwrap();
+        let (all, before) = (p.covers(4, 10), p.covers(0, 4));
+        assert_eq!((all.len(), before.len()), (1, 1));
+        assert!((all[0].w - sh.measure("Smooth", 14.0, 400, None).0).abs() < 1.0 && (all[0].right() - before[0].x).abs() < 1.0, "{all:?} behind {before:?}");
+        // Read the other way it is another paragraph.
+        assert_eq!(sh.para("هذا Smooth هنا", 14.0, 400, 300.0, false).unwrap().x(0), 0.0);
+    }
+    #[test]
+    fn what_belongs_to_a_text_stands_where_it_begins() {
+        let (sh, said) = (shared(), RefCell::default());
+        let mut p = Painter::new(&said, &sh, 1.0, (400.0, 400.0), rect(0.0, 0.0, 400.0, 400.0));
+        let near = |a: Rect, b: Rect| assert!((a.x - b.x).abs() < 0.01 && (a.y, a.w, a.h) == (b.y, b.w, b.h), "{a:?} is not {b:?}");
+        let sign = rect(10.0, 5.0, 18.0, 18.0);
+        let para = sh.para("two words", 14.0, 400, 200.0, false).unwrap();
+        let words = para.covers(4, 9)[0];
+        for mirrored in [false, true] {
+            p.mirror(mirrored);
+            near(p.at(p.beside(false, sign)), sign);
+            near(p.at(p.beside(true, sign)), rect(372.0, 5.0, 18.0, 18.0));
+            // The letters are drawn from the left in both, so what lies on them has to be there as well.
+            let at = p.beside(false, rect(38.0, 5.0, para.w, para.h));
+            near(p.at(at), rect(38.0, 5.0, para.w, para.h));
+            near(p.at(p.within(&para, at.x, at.y, words)), words.offset(38.0, 5.0));
+        }
+    }
+    /// How large a text is and where its letters stand is found out once and asked for with every picture. It is always that of
+    /// this text, as it is written now, whatever was asked for first.
+    #[test]
+    fn a_text_is_as_large_as_it_is_written() {
+        let sh = shared();
+        let words = ["", "0", "12:45", "Tide", "日本語", "🙂", "Ärger", "100 %", "two\nlines"];
+        let mut seed = 11u32;
+        let mut roll = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        for _ in 0..600 {
+            match roll(40) {
+                0 => drop(sh.set_locale("ar-EG", '٠')),
+                1 => drop(sh.set_locale("en-US", '0')),
+                2 => sh.set_family(["", "Arial", "Tahoma"][roll(3)]),
+                _ => {}
+            }
+            let (s, size, weight) = (format!("{}{}", words[roll(words.len())], words[roll(words.len())]), 9.0 + roll(20) as f32 / 2.0, [400, 600][roll(2)]);
+            let (mut m, fresh) = (DWRITE_TEXT_METRICS::default(), sh.layout(&shown(&s, sh.zero.get(), false), size, weight, None, false).unwrap());
+            unsafe { fresh.GetMetrics(&mut m).unwrap() };
+            let all = lines(&fresh).unwrap();
+            let line = if all.len() == 1 { all[0].baseline - all[0].height / 2.0 } else { 0.0 };
+            if roll(2) == 0 {
+                assert_eq!(sh.baseline(&s, size, weight), line, "{s:?} at {size}");
+            }
+            assert_eq!(sh.measure(&s, size, weight, None), (m.widthIncludingTrailingWhitespace, m.height), "{s:?} at {size}");
+            assert_eq!(sh.baseline(&s, size, weight), line, "{s:?} at {size}");
+        }
     }
     #[test]
     fn a_text_stays_in_its_box() {
@@ -909,7 +1056,7 @@ mod tests {
     #[test]
     fn an_empty_paragraph_has_a_row() {
         let sh = shared();
-        let (p, a) = (sh.para("", 14.0, 400, 100.0).unwrap(), sh.para("a", 14.0, 400, 100.0).unwrap());
+        let (p, a) = (sh.para("", 14.0, 400, 100.0, false).unwrap(), sh.para("a", 14.0, 400, 100.0, false).unwrap());
         assert_eq!((p.rows.len(), p.rows[0].to, p.at(0, 50.0), p.x(0)), (1, 0, 0, 0.0));
         assert_eq!(p.h, a.h);
     }

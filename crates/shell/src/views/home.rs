@@ -6,6 +6,7 @@ use smooth_compose::Align;
 use smooth_core::color::{hue, Color};
 use smooth_core::date::{countdown, minutes, part, Part};
 use smooth_core::i18n::{capital, pair, tr, weekday_short};
+use smooth_core::release::Which;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
@@ -143,11 +144,11 @@ pub fn draw(ui: &mut Ui) {
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
-        ui.dyed(own(What::Update), |ui| {
+        ui.dyed(own(What::Update(Which::Newest)), |ui| {
             ui.chosen(b, 15.0, 0.18);
             ui.p.icon(g::DOWNLOAD, b, 14.0, ui.c.accent);
         });
-        ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
+        ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update(Which::Newest)));
         head.cut_right(8.0);
     }
     let time = st.clock(minutes(st.now));

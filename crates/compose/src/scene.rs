@@ -3,7 +3,7 @@
 use crate::gfx::Gfx;
 use crate::painter::{v2, Bitmap, Para, TextStyle};
 use smooth_shapes::color::Color;
-use smooth_shapes::damage::{Mark, Px};
+use smooth_shapes::damage::{damage, Mark, Px};
 use smooth_shapes::{rect, Rect};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -373,6 +373,11 @@ impl Scene {
     }
     pub fn pieces(&self) -> usize {
         self.pieces.len()
+    }
+    /// How many pixels are painted to get from this one to another of the same size. For checks.
+    pub fn apart(&self, new: &Scene, (w, h): (i32, i32)) -> i64 {
+        let all = Px::new(0, 0, w, h);
+        damage(&self.marks(&all), &new.marks(&all), &[]).iter().map(Px::area).sum()
     }
     /// The same without some of its pieces.
     pub fn some(&self, mut keep: impl FnMut() -> bool) -> Scene {

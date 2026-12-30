@@ -3,9 +3,11 @@
 use crate::acts::At;
 use crate::app::{file, App, Tick};
 use crate::jobs;
+use crate::overlay::Lands;
 use crate::ring::{thick, Around, Line, Ring};
 use crate::state::*;
 use crate::views::{desk::windows as so_many, tiles::name, topic};
+use smooth_core::aim::{aim, into, Goal, Hand};
 use smooth_core::color::Color;
 use smooth_core::config::TilesCfg;
 use smooth_core::config::{Edge, Hide};
@@ -62,42 +64,20 @@ struct Seated {
 struct Held {
     win: isize,
     was: Place,
+    /// Where the pointer took hold of it, and the screen it was on.
+    from: [i32; 2],
+    on: isize,
     /// It is being moved, and not made bigger or smaller.
     moved: bool,
-    to: Option<Aim>,
+    /// The screens have changed since, so nothing of this is true any more.
+    lost: bool,
 }
-/// Where it goes when it is let go.
+/// Where a window goes when it is let go of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Aim {
     monitor: isize,
-    /// What it will have there.
-    place: Place,
-    /// The one that is there now, and what becomes of that.
-    whose: Option<isize>,
-    how: How,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum How {
-    /// They change places.
-    Swap,
-    /// It comes before that one, or after it.
-    Before,
-    After,
-}
-/// What a window does with the one it is let go over: `part` is how far along that is, from 0 to 1.
-fn how(plan: Plan, neighbours: bool, part: f32) -> How {
-    let halves = plan == Plan::Halves;
-    match (neighbours, part) {
-        (true, p) if !halves || (0.3..=0.7).contains(&p) => How::Swap,
-        (_, p) if halves && p > 0.5 => How::After,
-        _ => How::Before,
-    }
-}
-fn come(t: &mut Table, h: isize, to: Option<isize>, how: How) {
-    match to {
-        Some(o) if how == How::Swap => t.swap(h, o),
-        _ => t.join(h, to, how != How::Before),
-    }
+    /// Nothing when it goes back to the place it has there.
+    goal: Option<Goal>,
 }
 
 /// Programs take a moment to do what they are told, in milliseconds.
@@ -112,6 +92,9 @@ const TRIP: Duration = Duration::from_secs(2);
 const RING: u64 = 400;
 /// While a window is dragged its new place is looked for this often, in milliseconds.
 const DRAG: u64 = 30;
+/// So far beyond its own place or its own screen a window in the hand is not over the next one yet. It hangs from its title
+/// bar, and that is at the upper edge of both.
+const SLACK: f32 = 40.0;
 /// How much more room the keys give a window, as a part of the screen or of what it shares with another.
 const MORE: f32 = 0.05;
 
@@ -128,14 +111,38 @@ fn moved(was: Place, is: Place) -> bool {
     let same = near(was[2], is[2]) && near(was[3], is[3]);
     was != is && (same || !stays(0) || !stays(1))
 }
-fn inside(p: Place, (x, y): (i32, i32)) -> bool {
+/// Was it where it belongs when the user took hold of it? It may need more room than it was given, but one that is maximised
+/// was somewhere else.
+fn was_there(was: Place, to: Place) -> bool {
+    [0, 1].iter().all(|i| near(was[*i], to[*i]) && was[i + 2] <= to[i + 2] * 3 / 2)
+}
+/// Where the pointer let go of a window. It has gone on since, but the window has not. If Windows has given it a place at an
+/// edge of the screen the pointer is still there, and if it was one of those to choose from at the top, that is what counts.
+fn let_go(held: &Held, is: Place, pointer: [i32; 2]) -> [i32; 2] {
+    if is[2..] == held.was[2..] {
+        [0, 1].map(|i| held.from[i] + is[i] - held.was[i])
+    } else if inside(is, pointer) {
+        pointer
+    } else {
+        middle(is)
+    }
+}
+fn inside(p: Place, [x, y]: [i32; 2]) -> bool {
     x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3]
 }
-fn as_rect(p: Place) -> Rect {
+fn middle(p: Place) -> [i32; 2] {
+    [p[0] + p[2] / 2, p[1] + p[3] / 2]
+}
+pub fn as_rect(p: Place) -> Rect {
     rect(p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32)
 }
 fn all_of(m: &Monitor) -> Place {
     [m.x, m.y, m.w, m.h]
+}
+/// Where the pointer may be while a window in the hand still counts as being on its own screen. With the pointer a little above
+/// it nearly all of the window is there, but below it nothing is any more.
+fn reach([x, y, w, h]: Place, slack: i32) -> Place {
+    [x - slack, y - slack, w + 2 * slack, h + slack]
 }
 /// The same place on this screen, where the window may only have come in the meantime.
 fn back((b, was): (desk::Place, Place), m: &Monitor) -> desk::Place {
@@ -197,8 +204,11 @@ impl App {
     }
     /// The windows on a screen, front to back.
     fn on_screen(&self, monitor: isize) -> impl Iterator<Item = &wins::Win> {
-        let is_on = move |w: &wins::Win| self.tiling.going.get(&w.hwnd).map_or(w.monitor, |g| g.0) == monitor;
-        self.st.wins.iter().filter(move |w| !w.minimized && is_on(w))
+        self.st.wins.iter().filter(move |w| !w.minimized && self.goes_to(w.hwnd).unwrap_or(w.monitor) == monitor)
+    }
+    /// The screen a window is on its way to.
+    fn goes_to(&self, h: isize) -> Option<isize> {
+        self.tiling.going.get(&h).filter(|g| g.1.elapsed() < TRIP).map(|g| g.0)
     }
     /// Those of them that share it.
     fn takers(&self, monitor: isize) -> Vec<isize> {
@@ -254,6 +264,9 @@ impl App {
 
     /// Let a window go to where `to` is what is seen of it. `false` when Windows does not allow it.
     fn lay(&mut self, h: isize, to: Place) -> bool {
+        if self.run.tame {
+            return true;
+        }
         let spring = self.gliding();
         os::around(h, to).is_some_and(|at| self.tiling.glide.go(h, at, spring))
     }
@@ -262,6 +275,9 @@ impl App {
     }
     /// It goes back to where it was before others shared the screen with it.
     fn take_back(&mut self, h: isize, to: desk::Place) {
+        if self.run.tame {
+            return;
+        }
         let spring = self.gliding().filter(|_| !to.maximised && !to.minimised);
         match spring {
             Some(_) => drop(self.tiling.glide.go(h, to.at, spring)),
@@ -347,11 +363,15 @@ impl App {
         }
     }
 
+    /// Nobody is told where to go now: the user has a window in hand or plays, or windows come back to where they were, after a
+    /// restart or because their screen was gone, and then there is only one who tells them. Whoever ends that calls `tile` again.
+    fn at_rest(&self) -> bool {
+        let coming = self.st.desks.run.as_ref().is_some_and(|r| !r.resume.over());
+        self.tiling.held.is_some() || self.game || coming || self.going_home()
+    }
     /// See who shares the screens, and give everybody their place.
     pub fn tile(&mut self) {
-        let coming = self.st.desks.run.as_ref().is_some_and(|r| !r.resume.over());
-        if self.tiling.held.is_some() || self.game || coming {
-            // Whoever ends that calls again.
+        if self.at_rest() {
             return;
         }
         self.know_screens();
@@ -377,6 +397,8 @@ impl App {
         t.asked.retain(|h| wins::exists(*h));
         self.look_at_floor();
         self.mark_front();
+        // Nobody hears of a window that moves behind others.
+        self.after(Tick::Homes, 1000);
     }
     fn seat(&mut self, m: &Monitor, s: &Shared) {
         if self.ask(m.id) {
@@ -453,12 +475,14 @@ impl App {
         let front = wins::root_owner(wins::foreground());
         let at = util::monitor_of(front);
         let waits = |w: &wins::Win| !self.tiling.seats.contains_key(&front) && self.part(w) == Part::Takes && self.tile_screen(at).is_some_and(|s| s.1.on);
-        let w = self.st.wins.iter().find(|w| w.hwnd == front && !w.minimized && !self.tiling.going.contains_key(&front));
+        // On its way there it is still somewhere else.
+        let there = self.goes_to(front).is_none_or(|m| m == at);
+        let w = self.st.wins.iter().find(|w| w.hwnd == front && !w.minimized && there);
         w.is_some_and(|w| w.monitor != at || waits(w))
     }
     /// Is everybody where they belong? Some windows have to be told more than once, and some have a mind of their own.
     pub fn settle_tiles(&mut self) {
-        if self.tiling.held.is_some() || self.game {
+        if self.at_rest() {
             return;
         }
         if util::pressed(VK_LBUTTON) || util::pressed(VK_RBUTTON) {
@@ -506,10 +530,7 @@ impl App {
         } else if learnt {
             self.after(Tick::Tiles, 0);
         } else if let Some((order, front)) = self.tiling.order.take() {
-            desk::stack(&order);
-            if order.contains(&front) && wins::foreground() != front {
-                wins::activate(front);
-            }
+            self.stack(order, front);
         }
     }
 
@@ -551,14 +572,78 @@ impl App {
         self.remember_tiles(s);
         self.tile();
     }
-    /// It takes a place on another screen: before or after `whose`, or the last one.
-    fn sit(&mut self, h: isize, monitor: isize, whose: Option<isize>, how: How) {
-        let Some((to, s)) = self.tile_screen(monitor) else { return };
-        self.tiling.tables.values_mut().for_each(|t| t.leave(h));
-        self.tiling.going.insert(h, (monitor, Instant::now()));
+    /// Somebody who knows better takes a window to this screen. Whatever it was told here before does not count any more.
+    pub fn tile_taken(&mut self, h: isize, monitor: isize) {
+        let t = &mut self.tiling;
+        t.glide.stop(h);
+        t.tables.values_mut().for_each(|t| t.leave(h));
+        t.seats.remove(&h);
+        t.before.remove(&h);
+        t.going.insert(h, (monitor, Instant::now()));
+    }
+    /// The screens are others now, so nobody goes on to where they were going.
+    pub fn tiles_halt(&mut self) {
+        self.tiling.glide.halt();
+        if let Some(h) = &mut self.tiling.held {
+            h.lost = true;
+        }
+        self.point_out(None);
+        self.know_screens();
+    }
+    /// This window goes back to its screen, and stands there as it did before that was gone. `false` when Windows does not allow
+    /// it. Where windows share that screen it still has its place at the table, and is told so once everybody is back.
+    pub fn tile_home(&mut self, h: isize, to: &desk::Place) -> bool {
+        let there = self.tiling.screens.iter().find(|s| s.0.id == to.monitor).cloned();
+        let shared = there.filter(|s| self.st.tiles.of(&s.1).on);
+        let t = &mut self.tiling;
+        t.glide.stop(h);
+        for (key, table) in &mut t.tables {
+            if shared.as_ref().is_none_or(|s| s.1 != *key) {
+                table.leave(h);
+            }
+        }
+        // What it had to itself on another screen does not count any more.
+        t.before.retain(|b, (_, on)| *b != h || shared.as_ref().is_some_and(|s| on[2..] == all_of(&s.0)[2..]));
+        t.seats.remove(&h);
+        if shared.is_some() && to.maximised {
+            // The user made it that big, and it stays so.
+            t.seats.insert(h, Seated { to: [0; 4], arrived: true, tries: 0, told: Instant::now() });
+        }
+        t.going.insert(h, (to.monitor, Instant::now()));
+        self.run.tame || desk::put(h, to)
+    }
+    /// Is it on this screen, and shares it with the others there?
+    pub fn arranges(&self, h: isize, monitor: isize) -> bool {
+        self.tile_screen(monitor).is_some_and(|s| s.1.on) && self.st.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor && self.part(w) == Part::Takes)
+    }
+    /// These have come back to where they were, so everybody may be told again. Where they share a screen, that says who goes
+    /// where, and not who was there before them.
+    pub fn tiles_anew(&mut self, back: &[isize]) {
+        self.know_screens();
+        self.tiling.order = None;
+        for (m, key) in self.tiling.screens.clone() {
+            if self.on_screen(m.id).any(|w| back.contains(&w.hwnd)) {
+                self.tiling.tables.remove(&key);
+            }
+        }
+        // Not before they have come to rest.
+        self.after(Tick::Tiles, 500);
+        self.after(Tick::Settle, 1000);
+    }
+    /// The user gives it a place on this screen, or leaves it the one it has there.
+    fn sit(&mut self, h: isize, a: Aim) {
+        self.by_hand(h);
+        // Hanging over the edge it may be on another screen for Windows.
+        self.tiling.going.insert(h, (a.monitor, Instant::now()));
+        let (Some((to, s)), Some(goal)) = (self.tile_screen(a.monitor), a.goal) else { return };
+        self.tiling.tables.iter_mut().filter(|t| *t.0 != s.key).for_each(|t| t.1.leave(h));
         let table = self.seating(&to, &s).0;
-        let table = self.tiling.tables.entry(s.key).or_insert(table);
-        come(table, h, whose, how);
+        self.tiling.tables.entry(s.key).or_insert(table).come(h, goal.whose, goal.how);
+    }
+    /// The place a window gets among those that share this screen. `None` when it has the best one already.
+    fn tile_goal(&self, m: &Monitor, key: &str, hand: &Hand) -> Option<Goal> {
+        let (s, nobody) = (self.st.tiles.of(key), Table::default());
+        aim(self.tiling.tables.get(key).unwrap_or(&nobody), hand, self.plan(m, &s), |t| self.laid(m, &s, t))
     }
 
     pub fn on_tile(&mut self, what: OnTile, at: At) {
@@ -770,8 +855,11 @@ impl App {
             }
             return self.tile();
         }
-        let Some((next, _, whose)) = self.over_there(&m, front, way).filter(|n| n.1.on) else { return };
-        self.sit(front, next.id, whose, How::Before);
+        let Some((next, there, _)) = self.over_there(&m, front, way).filter(|n| n.1.on) else { return };
+        // It comes in where it is nearest to the place it leaves.
+        let at = into(all_of(&next), middle(self.sits_at(front)));
+        let goal = self.tile_goal(&next, &there.key, &Hand { win: front, at, by: [0; 2], slack: 0 });
+        self.sit(front, Aim { monitor: next.id, goal });
         self.tile();
     }
     /// The same with Shift: the big one takes more of the screen, or less. Where nobody is the big one, that is the window
@@ -802,6 +890,27 @@ impl App {
 
     // The mouse.
 
+    /// Where a window goes that is taken from the bar by its picture, and let go of at this point of the desktop.
+    pub fn lands(&self, h: isize, at: [i32; 2]) -> Option<Lands> {
+        let takes = self.st.wins.iter().any(|w| w.hwnd == h && self.part(w) == Part::Takes);
+        let shared = |s: &&(Monitor, String)| takes && inside(all_of(&s.0), at) && self.st.tiles.of(&s.1).on && !self.covered.contains(&s.0.id);
+        match self.tiling.screens.iter().find(shared) {
+            Some((m, key)) => self.tile_goal(m, key, &Hand { win: h, at, by: [0; 2], slack: 0 }).map(|g| Lands::Among(m.id, g)),
+            None => wins::landing(h, at[0], at[1]).map(Lands::There),
+        }
+    }
+    /// It has been let go of there. `false` when Windows does not allow it.
+    pub fn tile_put(&mut self, h: isize, monitor: isize, goal: Goal) -> bool {
+        // One that is put aside comes back right there, the others glide.
+        if os::minimised(h) && !self.run.tame && !os::lay(h, goal.place) {
+            return false;
+        }
+        self.sit(h, Aim { monitor, goal: Some(goal) });
+        self.tiling.seats.remove(&h);
+        self.windows();
+        self.after(Tick::Tiles, 0);
+        true
+    }
     /// The user has taken hold of a window.
     pub fn tile_grabbed(&mut self, h: isize) {
         if !self.shares() || !self.st.wins.iter().any(|w| w.hwnd == h && self.part(w) == Part::Takes) {
@@ -810,9 +919,14 @@ impl App {
         if let Some(was) = os::seen(h) {
             // An earlier press does not count.
             util::pressed(VK_ESCAPE);
-            self.tiling.held = Some(Held { win: h, was, moved: false, to: None });
+            let on = self.seated_on(h).map_or_else(|| util::monitor_of(h), |s| s.0.id);
+            self.tiling.held = Some(Held { win: h, was, from: self.pointer().into(), on, moved: false, lost: false });
             self.later(Tick::Drag, DRAG);
         }
+    }
+    /// The screen where it has its place among others, and the name of that.
+    fn seated_on(&self, h: isize) -> Option<&(Monitor, String)> {
+        self.tiling.screens.iter().find(|s| self.tiling.tables.get(&s.1).is_some_and(|t| t.here().contains(&h)))
     }
     /// See what they do with it, and show where it would go.
     pub fn tile_dragged(&mut self) {
@@ -820,38 +934,28 @@ impl App {
         let (win, was) = (h.win, h.was);
         let Some(is) = os::seen(win).filter(|_| os::in_hand(win)) else { return self.tile_dropped(win) };
         let moves = h.moved || moved(was, is);
-        let to = if moves { self.aim_at(win) } else { None };
+        let to = if moves { self.aim_at(h, self.pointer().into()) } else { None };
         if let Some(h) = &mut self.tiling.held {
-            (h.moved, h.to) = (moves, to);
+            h.moved = moves;
         }
-        self.point_out(to);
+        self.point_out(to.and_then(|a| Some((a.monitor, a.goal?.place))));
         self.later(Tick::Drag, DRAG);
     }
-    /// The place under the pointer, if it is not the one the window has already.
-    fn aim_at(&self, h: isize) -> Option<Aim> {
-        let at = self.pointer();
-        let (m, key) = self.tiling.screens.iter().find(|s| inside(all_of(&s.0), at))?;
-        if !self.st.tiles.of(key).on || self.covered.contains(&m.id) {
+    /// Where the window in the hand goes if the pointer lets go of it there. `None` where nothing is arranged.
+    fn aim_at(&self, held: &Held, at: [i32; 2]) -> Option<Aim> {
+        let slack = |m: &Monitor| (SLACK * m.scale) as i32;
+        let all = &self.tiling.screens;
+        let own = all.iter().find(|s| s.0.id == held.on && inside(reach(all_of(&s.0), slack(&s.0)), at));
+        let (m, key) = own.or_else(|| all.iter().find(|s| inside(all_of(&s.0), at)))?;
+        if held.lost || !self.st.tiles.of(key).on || self.covered.contains(&m.id) {
             return None;
         }
-        let here = self.tiling.tables.get(key).map(|t| t.here()).unwrap_or_default();
-        if here.is_empty() {
-            let (area, gap) = self.ground(m);
-            return Some(Aim { monitor: m.id, place: tiles::inside(area, gap), whose: None, how: How::After });
-        }
-        let under = here.iter().filter_map(|h| Some((*h, self.tiling.seats.get(h)?.to))).find(|(_, p)| inside(*p, at));
-        let (whose, p) = under.filter(|u| u.0 != h)?;
-        let s = self.st.tiles.of(key);
-        let along = if p[3] > p[2] { (at.1 - p[1]) as f32 / p[3] as f32 } else { (at.0 - p[0]) as f32 / p[2].max(1) as f32 };
-        let how = how(self.plan(m, &s), here.contains(&h), along);
-        // As if it had been let go already.
-        let mut table = self.tiling.tables.get(key)?.clone();
-        come(&mut table, h, Some(whose), how);
-        let i = table.here().iter().position(|x| *x == h)?;
-        Some(Aim { monitor: m.id, place: *self.laid(m, &s, &table).get(i)?, whose: Some(whose), how })
+        let there = was_there(held.was, self.sits_at(held.win));
+        let by = [0, 1].map(|i| if there { at[i] - held.from[i] } else { 0 });
+        Some(Aim { monitor: m.id, goal: self.tile_goal(m, key, &Hand { win: held.win, at, by, slack: slack(m) }) })
     }
-    fn point_out(&mut self, to: Option<Aim>) {
-        let to = to.map(|a| (a.monitor, as_rect(a.place)));
+    fn point_out(&mut self, to: Option<(isize, Place)>) {
+        let to = to.map(|(m, p)| (m, as_rect(p)));
         if to == self.shown.aim {
             return;
         }
@@ -868,22 +972,14 @@ impl App {
         // Escape takes it back to where it was, perhaps in a moment.
         let stays = util::pressed(VK_ESCAPE) || os::maximised(h);
         let Some(is) = os::seen(h).filter(|is| *is != held.was && !stays) else { return self.later(Tick::Settle, SETTLE) };
-        let seat = self.tiling.tables.iter().find(|t| t.1.here().contains(&h)).map(|t| t.0.clone());
-        let at = seat.as_ref().and_then(|key| self.tiling.screens.iter().find(|s| s.1 == *key)).map(|s| s.0.clone());
         if held.moved || moved(held.was, is) {
-            match held.to {
-                Some(Aim { monitor, whose, how, .. }) if at.as_ref().is_some_and(|m| m.id == monitor) => {
-                    if let Some(t) = seat.and_then(|key| self.tiling.tables.get_mut(&key)) {
-                        come(t, h, whose, how);
-                    }
-                }
-                Some(a) => self.sit(h, a.monitor, a.whose, a.how),
-                None => {}
+            if let Some(a) = self.aim_at(&held, let_go(&held, is, self.pointer().into())) {
+                self.sit(h, a);
             }
-        } else if let (Some(key), Some(m)) = (seat, at) {
+        } else if let Some((m, key)) = self.seated_on(h).cloned() {
             let ((area, gap), mut s) = (self.ground(&m), self.st.tiles.of(&key));
             let here = self.tiling.tables[&key].here();
-            let places: Vec<Place> = here.iter().map(|h| self.tiling.seats.get(h).map_or([0; 4], |s| s.to)).collect();
+            let places: Vec<Place> = here.iter().map(|h| self.sits_at(*h)).collect();
             let i = here.iter().position(|x| *x == h).unwrap_or(0);
             let plan = self.plan(&m, &s);
             if plan == Plan::Halves {
@@ -903,19 +999,37 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn let_go_over_another_window() {
-        let halves = |p| [true, false].map(|n| how(Plan::Halves, n, p));
-        assert_eq!(halves(0.1), [How::Before; 2]);
-        assert_eq!(halves(0.9), [How::After; 2]);
-        assert_eq!((halves(0.4), halves(0.6)), ([How::Swap, How::Before], [How::Swap, How::After]));
-        assert_eq!([0.1, 0.5, 0.9].map(|p| how(Plan::Main, true, p)), [How::Swap; 3]);
-        assert_eq!([0.1, 0.5, 0.9].map(|p| how(Plan::Grid, false, p)), [How::Before; 3]);
-        let mut t = Table::new([1, 2, 3]);
-        come(&mut t, 3, Some(1), How::After);
-        assert_eq!(t.here(), [1, 3, 2]);
-        come(&mut t, 1, Some(2), How::Swap);
-        come(&mut t, 9, None, How::After);
-        assert_eq!(t.here(), [2, 3, 1, 9]);
+    fn a_window_hangs_down_from_the_pointer() {
+        // Two screens of different sizes and scales, one below the other, and the same two the other way round.
+        for (above, slack, below, slack_below) in [([0, 0, 3840, 2160], 60, [624, 2160, 2560, 720], 40), ([-300, -720, 2560, 720], 40, [0, 0, 3840, 2160], 60)] {
+            let edge = below[1];
+            for x in (below[0].max(above[0])..(below[0] + below[2]).min(above[0] + above[2])).step_by(97) {
+                for d in 0..300 {
+                    // One that comes from above is on the screen below as soon as the pointer is.
+                    assert!(inside(reach(above, slack), [x, edge - 1 - d]) && !inside(reach(above, slack), [x, edge + d]), "{x} {d}");
+                    // The title bar of one that lies below is at the upper edge there, so it may go a little further up.
+                    assert!(inside(reach(below, slack_below), [x, edge + d]));
+                    assert_eq!(inside(reach(below, slack_below), [x, edge - 1 - d]), d < slack_below, "{x} {d}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn where_it_was_let_go_of() {
+        let held = |was| Held { win: 1, was, from: [500, 20], on: 1, moved: true, lost: false };
+        let h = held([8, 8, 948, 1000]);
+        // The pointer has gone on, the window has not.
+        assert_eq!(let_go(&h, [708, 38, 948, 1000], [1500, 90]), [1200, 50]);
+        // At the edge of the screen Windows gives it half of that, and a quarter in a corner.
+        assert_eq!(let_go(&h, [960, 0, 960, 1040], [1919, 300]), [1919, 300]);
+        assert_eq!(let_go(&h, [960, 520, 960, 520], [1919, 1039]), [1919, 1039]);
+        // Chosen from those that Windows shows at the top.
+        assert_eq!(let_go(&h, [1280, 0, 640, 1040], [1000, 40]), [1600, 520]);
+        let to = [8, 8, 948, 1000];
+        assert!(was_there(to, to) && was_there([8, 8, 1200, 1000], to) && was_there([9, 7, 940, 985], to));
+        for was in [[0, 0, 1920, 1040], [8, 8, 1904, 1000], [400, 8, 948, 1000], [8, 60, 948, 1000]] {
+            assert!(!was_there(was, to), "{was:?}");
+        }
     }
     #[test]
     fn moving_is_not_pulling() {

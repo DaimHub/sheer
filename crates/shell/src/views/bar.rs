@@ -60,14 +60,13 @@ pub struct Flow<'u, 'a, 'p> {
     pub down: bool,
     /// How large everything on it is, where 1 is the bar.
     pub k: f32,
-    /// Beside what can be clicked by itself, and how much further than that its light goes at both ends.
+    /// Beside what can be clicked by itself.
     pub air: f32,
-    pub reach: (f32, f32),
 }
 impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     /// On the bar itself, or to find out how much of it something would take.
     fn new(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, c: Palette, h: f32, down: bool) -> Self {
-        Flow { ui, sh, c, x: 0.0, y: 0.0, h, down, k: 1.0, air: PART, reach: (0.0, 0.0) }
+        Flow { ui, sh, c, x: 0.0, y: 0.0, h, down, k: 1.0, air: PART }
     }
     /// The same from the start, only to measure.
     fn blank(&self) -> Self {
@@ -130,11 +129,11 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     }
     /// What lights up under the pointer, for something in `r`.
     pub fn lit(&self, r: Rect) -> Rect {
-        let (air, (before, after)) = (if self.h < H { 2.0 } else { 4.0 }, self.reach);
+        let air = if self.h < H { 2.0 } else { 4.0 };
         if self.down {
-            rect(r.x + air, r.y - before, r.w - 2.0 * air, r.h + before + after)
+            r.inset(air, 0.0)
         } else {
-            rect(r.x - before, r.y + air, r.w + before + after, r.h - 2.0 * air)
+            r.inset(0.0, air)
         }
     }
     pub fn icon(&mut self, glyph: char, size: f32, col: Color) {
@@ -361,7 +360,7 @@ fn leads(st: &State, live: &Live) -> Option<(String, Act)> {
                     To::Sender | To::Flash | To::Timer(_) | To::Event(_) => Act::NoteOpen(t.note.id),
                     To::Thread(id) => Act::Agent(id.clone()),
                     To::Job(id) => Act::Claude(OnClaude::Go(id.clone())),
-                    To::Update => Act::Open(What::Update),
+                    To::Update(which) => Act::Open(What::Update(*which)),
                     To::Desk => Act::Desk(OnDesk::Show(Shelf::Past(0))),
                     To::Tiles => Act::Tile(OnTile::Show),
                     To::Todo(_) => Act::Todo(OnTodo::Show),
@@ -659,7 +658,7 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0), 11.0));
     }
     if visible < pins.len() && !arrow {
         f.add(36.0, |ui, r| {
@@ -1019,11 +1018,13 @@ fn phone(f: &mut Flow, st: &State) {
     // That goes around it, as round as the end of the island.
     f.gap((f.h - RING) / 2.0);
     f.add(RING, |ui, r| {
-        let Some(b) = battery else { return ui.p.icon(g::PHONE, r, 16.0, c.text) };
+        let (sign, lit) = (super::phone::sign(p), if news > 0 { c.accent } else { c.text });
+        let Some(b) = battery else { return ui.p.icon(sign, r, 16.0, lit) };
         let col = if super::phone::low(b) { c.bad } else { c.good };
         ui.p.ring(r.cx(), r.cy(), RING / 2.0 - 1.2, 2.4, b.percent as f32 / 100.0, col, c.track);
-        let (glyph, size, col) = if b.charging { (g::BOLT, 11.0, c.good) } else { (g::PHONE, 12.0, c.text) };
-        ui.p.icon(glyph, r, size, col);
+        // News come first. That it is being charged is still to be seen by the colour.
+        let (glyph, size) = if b.charging && news == 0 { (g::BOLT, 11.0) } else { (sign, 12.0) };
+        ui.p.icon(glyph, r, size, if b.charging { c.good } else { lit });
     });
     f.step(7.0);
     if let (true, Some(b)) = (apps.is_empty(), battery) {
@@ -2047,8 +2048,9 @@ fn sender(ui: &mut Ui, r: Rect, t: &Toast) {
         To::Mail(_) => sign(ui, g::MAIL),
         To::Phone(_, None) => sign(ui, g::CALL),
         To::Phone(phone, Some(note)) => {
-            let picture = st.phone.get(phone).and_then(|p| p.note(note)).map_or("", |n| &n.picture);
-            super::phone::picture(ui, &n.app, picture, r.center(34.0, 34.0));
+            let (picture, r) = (st.phone.get(phone).and_then(|p| p.note(note)).map_or("", |n| &n.picture), r.center(34.0, 34.0));
+            super::phone::picture(ui, &n.app, picture, r);
+            super::phone::badge(ui, r);
         }
         To::Handed(_) => sign(ui, g::PHONE),
         _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
@@ -2104,7 +2106,9 @@ fn ringing(f: &mut Flow, st: &State) {
         if call.name.is_empty() {
             ui.p.icon(g::CALL, r, 20.0, c.accent);
         } else {
-            face(ui.p, &ui.c, &name, r.center(34.0, 34.0), 1.0);
+            let r = r.center(34.0, 34.0);
+            face(ui.p, &ui.c, &name, r, 1.0);
+            super::phone::badge(ui, r);
         }
     });
     f.gap(13.0);

@@ -29,7 +29,7 @@ cargo test --workspace
 - Anything near the taskbar must survive `taskkill /F` at any moment.
 - `unsafe` stays in `platform`, `compose` and the few window files of `shell`, close to the call that needs it.
 - Texts of the interface go through `tr("…")`. English is the key; the other languages are files in `crates/core/src/lang/`, one line each,
-  and those of Sheer itself in `lang/ours`.
+  and those of Sheer itself in `lang/ours`. A new text needs its line in all 39 of these, or a test fails and says where it is missing.
   A sentence with a value in it is one text with `{}`, never pieces put together, because the order of words differs.
 - New dependencies need a reason. There are few on purpose.
 
@@ -41,7 +41,8 @@ everything the others have. At the top of a file:
 
 - `@tags`: what Windows calls the language, such as `zh-TW|zh-HK`. Only needed when it is not the name of the file.
 - `@plural`: how many forms a number has: `one`, `one-other`, `french`, `latvian`, `czech`, `polish`, `east-slavic`, `lithuanian`,
-  `romanian`, `slovenian` or `arabic`. What each of them means stands at `Rule` in `i18n.rs`. The texts with `one|many` as the key need as many forms.
+  `romanian`, `slovenian` or `arabic`. What each of them means stands at `Rule` in `i18n.rs`. The texts with `one|many` as the key need as many forms,
+  and those that begin with `every {} ` can have them.
   The number goes in front, or where a form has `{}`. In Arabic, which has six, a form without `{}` stands alone, as "two windows" is one word.
 - `@direction`: `rtl` when it is read from right to left. The whole layout turns around then.
 - `@digits`: the first of its ten digits, such as `۰`, if they are not `0` to `9`. In the texts themselves write `0` to `9`; they are changed when they are
@@ -58,6 +59,10 @@ everything the others have. At the top of a file:
   `@add_months` are short names of months, besides the ones above, `@add_ordinals` what stands behind the number of a day ("5th"), and `@add_of` what
   stands between the day and the month ("5 de enero"). `@add_date_joiners` go with a date, but not with other days and times ("no dia 5 de março"),
   and `@add_year` stands behind a year. After one of the `@add_articles` a short name of a day is an ordinary word ("the sun", "la mer"). Leave out what the language does not have.
+- In `lang/ours`, for to-dos that come again on a day of the month: `@add_when_ordinals` stands behind its number ("5-го"), `@add_day_words` is the word
+  for it ("5. päivä"). `en.txt` and `fr.txt` have more of these, for whole sentences.
+
+The examples that the search and the to-dos show have to work as they stand there (`15% of 80`, `5 mi in km`, `pay the rent on the 5th`). A test types them.
 
 Look at the result with `sheer --render settings-general out.png de`, and at narrow places such as `quick`, `home`, `settings-bar` and `settings-ai`.
 The command names the texts that were cut.

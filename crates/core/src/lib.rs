@@ -1,5 +1,6 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agents;
+pub mod aim;
 pub mod applist;
 pub mod banner;
 pub mod blink;
@@ -27,6 +28,7 @@ pub mod flow;
 pub mod gpu;
 pub mod habits;
 pub mod halves;
+pub mod homes;
 pub mod hush;
 pub mod i18n;
 pub mod ics;
@@ -45,6 +47,7 @@ pub mod night;
 pub mod notice;
 pub mod pad;
 pub mod phone;
+pub mod pile;
 pub mod pointer;
 pub mod qr;
 pub mod quickadd;

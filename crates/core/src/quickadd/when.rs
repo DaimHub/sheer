@@ -1,8 +1,8 @@
 //! The longer ways to say when: "on the 5th of every month", "in 20 minutes", "tous les lundis et jeudis soir".
-use super::{day_at, ends_with, has, length, phrase, time_at, Of, Say, Time};
+use super::{day_at, ends_with, has, length, means, phrase, time_at, Of, Say, Time};
 use crate::date::{minutes, Date};
-use crate::every::{Unit, WORK};
-use crate::i18n::Words;
+use crate::every::{Each, Unit, WORK};
+use crate::i18n::{Again, Words};
 use crate::search::fold;
 
 /// What such words say.
@@ -64,14 +64,20 @@ fn unit(say: Say, w: &str) -> Option<Unit> {
     let lists: [Of; 4] = [|w| &w.when.day, |w| &w.when.week, |w| &w.when.month, |w| &w.when.year];
     lists.into_iter().zip(UNITS).find(|(of, _)| has(say, *of, w)).map(|x| x.1)
 }
-/// The day of a month: `5`, `5th`, `1er`, and whether its ending says that it is one.
+/// The day of a month: `5`, `5th`, `1er`, and whether its ending says that it is one. `5.` is one in many languages, but it may
+/// also be the end of a sentence.
 fn nth(say: Say, w: &str) -> Option<(u8, bool)> {
     if has(say, |w| &w.when.first, w) {
         return Some((1, false));
     }
+    let (n, end) = numbered(w)?;
+    let sure = has(say, |w| &w.when.ordinals, end);
+    (sure || matches!(end, "" | ".")).then_some((n, sure))
+}
+/// A number that a month has a day for, and what is written together with it.
+fn numbered(w: &str) -> Option<(u8, &str)> {
     let (n, end) = w.split_at(w.bytes().take_while(u8::is_ascii_digit).count());
-    let n = n.parse().ok().filter(|d| n.len() <= 2 && (1..=31).contains(d))?;
-    (end.is_empty() || has(say, |w| &w.when.ordinals, end)).then_some((n, !end.is_empty()))
+    n.parse().ok().filter(|d| n.len() <= 2 && (1..=31).contains(d)).map(|n| (n, end))
 }
 /// A month by its name or the beginning of it: `January`, `janv`.
 fn month(say: Say, w: &str) -> Option<u8> {
@@ -119,7 +125,7 @@ fn in_digits(say: Say, w: &str, today: Date) -> Option<(Date, bool)> {
 /// Is there something in front that goes with a date: "on", "le"?
 fn joined(say: Say, before: &[String]) -> bool {
     let n = ends_with(say, |w| &w.joiners, before);
-    n > 0 && n != ends_with(say, |w| &w.at, before) || ends_with(say, |w| &w.when.article, before) > 0
+    n > 0 && n != ends_with(say, |w| &w.at, before) || ends_with(say, |w| &w.when.article, before) > 0 || ends_with(say, |w| &w.date_joiners, before) > 0
 }
 /// The date only tells which one is meant: "la facture du 5 janvier".
 pub(super) fn told(say: Say, before: &[String]) -> bool {
@@ -151,6 +157,8 @@ fn date(say: Say, low: &[String], at: usize, today: Date) -> Option<Found> {
         return day.filter(|_| named).map(|d| found(d, i + n, true));
     }
     if let Some((d, ends)) = nth(say, w) {
+        let own = phrase(say, |w| &w.when.day_words, low, i + 1).filter(|_| numbered(w).is_some());
+        let (ends, i) = (ends || own.is_some(), i + own.unwrap_or(0));
         let of = phrase(say, |w| &w.when.of, low, i + 1).unwrap_or(0);
         let behind = low.get(i + 1 + of);
         if behind.is_some_and(|w| month(say, w).is_some()) {
@@ -160,8 +168,8 @@ fn date(say: Say, low: &[String], at: usize, today: Date) -> Option<Found> {
         let end = if of_month { i + 2 + of } else { i + 1 };
         // "Saturday 14" is not just any 14th.
         let day = monthly(d, today).take(2).find(|x| week.is_some_and(|w| x.weekday() == w.0)).or_else(|| monthly(d, today).next())?;
-        // "the first" may be anything, but not that of every month.
-        let of_every = of > 0 && often(say, low, i + 1 + of, today).is_some_and(|x| x.0.every.is_some_and(|e| e.1 == Unit::Month));
+        // "the first" may be anything, but not that of every month. "nájem 5. každý měsíc"
+        let of_every = (of > 0 || w.ends_with('.')) && often(say, low, i + 1 + of, today).is_some_and(|x| x.0.every.is_some_and(|e| e.1 == Unit::Month));
         let sure = of_month || of_every || (ends || joined) && w.starts_with(|c: char| c.is_ascii_digit());
         return (sure && ends_here(end)).then(|| found(day, end, false));
     }
@@ -207,6 +215,52 @@ fn out_of(say: Say, low: &[String], at: usize) -> Option<(Said, usize)> {
 }
 /// How often something is, if that is what begins at this word.
 fn often(say: Say, low: &[String], at: usize, today: Date) -> Option<(Said, usize)> {
+    in_words(say, low, at, today).or_else(|| as_shown(say, low, at, today))
+}
+/// What the program itself says about something that comes again: `alle 2 Tage`, `každý týden: pondělí`, `毎月`. That can be typed
+/// in every language, also where nothing else is known of how people say it.
+fn as_shown(say: Say, low: &[String], at: usize, today: Date) -> Option<(Said, usize)> {
+    let row = |words: &[String], i: usize| words.iter().enumerate().all(|(k, w)| low.get(i + k).is_some_and(|l| means(say, l.trim_end_matches(':'), w))).then_some(i + words.len());
+    let fits = |a: &Again| {
+        let (mut i, mut n, mut days) = (row(&a.before, at)?, a.n as i64, 0);
+        if a.gap {
+            if a.each == Each::Weekdays {
+                let (which, k) = week(say, low, i, false)?;
+                (days, i) = (which, i + k);
+            } else {
+                n = number(say, low.get(i)?.trim_end_matches('.').strip_suffix(a.end.as_str())?).filter(|n| *n > 0)?;
+                i += 1;
+            }
+            i = row(&a.behind, i)?;
+        }
+        let round = |m: i64| Said { round: Some(m).filter(|m| (5..=1440).contains(m)), ..Default::default() };
+        let every = |unit: Unit, days: u8| Said { every: Some((n as u16, unit, days)), ..Default::default() };
+        let said = match a.each {
+            Each::Minutes => round(n),
+            Each::Hours if a.gap || sure(say, low, i, today) => round(60 * n),
+            Each::Hours => return None,
+            Each::WorkingDays => every(Unit::Week, WORK),
+            Each::Weekdays => every(Unit::Week, days),
+            // "毎月5日"
+            Each::Units(Unit::Month) => {
+                let day = low.get(i).and_then(|w| numbered(w)).filter(|(_, end)| !end.is_empty() && (has(say, |w| &w.ordinals, end) || has(say, |w| &w.when.ordinals, end)));
+                let day = day.and_then(|(d, _)| monthly(d, today).next());
+                i += day.is_some() as usize;
+                Said { day, ..every(Unit::Month, 0) }
+            }
+            Each::Units(unit) => every(unit, 0),
+        };
+        Some((said, i - at))
+    };
+    say.iter().flat_map(|w| &w.when.again).filter_map(fits).max_by_key(|x| x.1)
+}
+/// "Every hour counts" is not meant like that, "every hour from 9 to 18" is.
+fn sure(say: Say, low: &[String], i: usize, today: Date) -> bool {
+    let then = |i: usize| low.get(i).is_some() && times(say, low, i).is_some();
+    only_when(say, low, i, today) || then(i) || low.get(i).is_some_and(|w| has(say, |w| &w.when.from, w)) && then(i + 1)
+}
+/// The same in the words that only some languages have.
+fn in_words(say: Say, low: &[String], at: usize, today: Date) -> Option<(Said, usize)> {
     let said = |n: i64, unit: Unit, days: u8| Said { every: Some((n as u16, unit, days)), ..Default::default() };
     if let Some(n) = phrase(say, |w| &w.when.workweek, low, at) {
         return Some((said(1, Unit::Week, WORK), n));
@@ -229,10 +283,7 @@ fn often(say: Say, low: &[String], at: usize, today: Date) -> Option<(Said, usiz
     let count = number(say, w).filter(|n| *n > 0 && other.is_none());
     let n = if other.is_some() { 2 } else { count.unwrap_or(1) };
     // "every 2 hours", "toutes les 20min", "chaque heure"
-    // "Every hour counts" is not meant like that, "every hour from 9 to 18" is.
-    let then = |i: usize| low.get(i).is_some() && times(say, low, i).is_some();
-    let sure = |i: usize| only_when(say, low, i, today) || then(i) || low.get(i).is_some_and(|w| has(say, |w| &w.when.from, w)) && then(i + 1);
-    let hour = (has(say, |w| &w.hours, w) && w.chars().count() > 1 && sure(i + 1)).then_some((60 * n, 1));
+    let hour = (has(say, |w| &w.hours, w) && w.chars().count() > 1 && sure(say, low, i + 1, today)).then_some((60 * n, 1));
     if let Some((m, k)) = hour.or_else(|| span(say, low, i)) {
         // More often it would only be a nuisance, and "make the most of every minute" is not meant like that.
         return Some((Said { round: Some(m).filter(|m| (5..=1440).contains(m)), ..Default::default() }, i + k - at));

@@ -442,7 +442,7 @@ impl App {
         let (n, slot) = self.front()?;
         let page = &self.screens[n].surface(slot)?.page;
         let (r, _) = page.edit(Field::Memo)?;
-        Some(f(&view::sheet(&self.gfx.shared, &self.st.memos.pad.text, r.w), page.view()))
+        Some(f(&view::sheet(&self.gfx.shared, &self.st.memos.pad.text, r.w, self.st.rtl), page.view()))
     }
     /// `false` when the key means nothing here.
     pub fn memo_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
@@ -472,6 +472,8 @@ impl App {
         let host = self.link_host();
         let was = self.st.memos.pad.text.clone();
         let at = self.st.memos.pad.caret;
+        // The arrows go where they point, also in a line that is read from right to left.
+        let k = if matches!(k, VK_LEFT | VK_RIGHT) && self.on_sheet(|s, _| s.rtl(at)) == Some(true) { crate::input::turned(k) } else { k };
         if matches!(k, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT) {
             let want = self.st.memos.pad.want;
             let to = self.on_sheet(|s, view| {
@@ -549,7 +551,7 @@ impl App {
     /// Put the caret where the pointer is. `again`: the button is still down.
     pub fn point_pad(&mut self, n: usize, slot: Slot, x: f32, y: f32, select: bool, again: bool) {
         let Some((r, at)) = self.screens[n].surface(slot).and_then(|s| Some((s.page.edit(Field::Memo)?.0, (x - s.rect.x, y - s.rect.y)))) else { return };
-        let to = view::sheet(&self.gfx.shared, &self.st.memos.pad.text, r.w).at(at.0 - r.x, at.1 - r.y);
+        let to = view::sheet(&self.gfx.shared, &self.st.memos.pad.text, r.w, self.st.rtl).at(at.0 - r.x, at.1 - r.y);
         if !again {
             let last = self.clicks.filter(|c| (c.at.0 - self.last.0).abs() < 4 && (c.at.1 - self.last.1).abs() < 4 && c.when.elapsed() < tray::double_click_time());
             self.clicks = Some(Clicks { at: self.last, when: Instant::now(), n: last.map_or(1, |c| c.n % 3 + 1) });

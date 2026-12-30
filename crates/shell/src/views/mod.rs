@@ -27,6 +27,7 @@ use crate::ui::{Ctx, Ui};
 use smooth_compose::painter::Shared;
 use smooth_core::color::{hue, Color, Palette};
 use smooth_core::config::Island;
+use smooth_core::release::Which;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
@@ -87,7 +88,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
-        What::Update => tr("New version").into(),
+        What::Update(_) => tr("New version").into(),
         What::Desk => tr("Windows and spaces").into(),
         What::Tiles => tr("Arrange windows").into(),
         What::Memos => tr("Notes").into(),
@@ -122,7 +123,7 @@ pub fn topics(st: &State, w: &What) -> u64 {
     use topic::*;
     match w {
         What::Island(I::Status) | What::Beside => {
-            LIVE | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SECOND | SOUND | LISTS | DESK | DOWNLOADS | PHONE | NET | POWER | WEATHER | PRIVACY | KEYBOARD
+            LIVE | MEDIA | TIMER | NOTES | APPS | ICONS | AGENDA | CLOCK | SECOND | SOUND | LISTS | DESK | DOWNLOADS | PHONE | NET | POWER | WEATHER | PRIVACY | KEYBOARD
         }
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
@@ -133,38 +134,39 @@ pub fn topics(st: &State, w: &What) -> u64 {
         What::Island(I::Gpu) => GPU,
         What::Island(I::Disk) => DISKS,
         What::Island(I::Network) => TRAFFIC,
-        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk) => STATS | ICONS,
+        What::Widget(I::Network) => STATS | NET,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK | ICONS | APPS,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
-        What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
+        What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | CLOCK | APPS | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Mail) => MAIL | CLOCK,
         What::Island(I::Phone) => PHONE,
         What::Island(I::Discord) => DISCORD,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | DESK | MEMOS | DOWNLOADS,
-        What::Player => MEDIA | SOUND | ICONS | VIEW,
+        What::Home => MEDIA | SOUND | TIMER | NOTES | APPS | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | DESK | MEMOS | DOWNLOADS,
+        What::Player => MEDIA | SOUND | APPS | ICONS | VIEW,
         What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => LIVE | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => LIVE | LISTS | ICONS | VIEW,
-        What::Update => UPDATE | VIEW,
-        What::Desk => DESK | ICONS | EDIT | VIEW,
-        What::Tiles => TILES | ICONS | VIEW,
+        What::Update(_) => UPDATE | VIEW,
+        What::Desk => DESK | CLOCK | APPS | ICONS | EDIT | VIEW,
+        What::Tiles => TILES | APPS | ICONS | VIEW,
         What::Memos => MEMOS | EDIT | VIEW | CLOCK,
         What::Downloads => DOWNLOADS | ICONS | VIEW | CLOCK,
         What::Mail => MAIL | VIEW | CLOCK,
         What::Phone => PHONE | ICONS | EDIT | VIEW | CLOCK,
         What::Discord(_) => DISCORD | ICONS | VIEW | CLOCK,
-        What::Switcher => VIEW | ICONS | EDIT,
+        What::Switcher => VIEW | APPS | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
-        What::Menu(Menu::Desktops) => VIEW | APPS,
-        What::Menu(_) => VIEW,
+        What::Menu(Menu::Date) => VIEW | CLOCK,
+        What::Menu(_) => VIEW | APPS,
         What::Tip(_) => 0,
         What::Toast => LIVE | NOTES | ICONS | LISTS | PHONE | DESK | DOWNLOADS | MAIL,
         What::Top => {
@@ -174,14 +176,14 @@ pub fn topics(st: &State, w: &What) -> u64 {
                 S::Music => MEDIA,
                 S::Home => NOTES,
                 S::Weather => WEATHER,
-                S::Quick => SOUND | NET | POWER | PRIVACY,
+                S::Quick => SOUND | NET | POWER | PRIVACY | KEYBOARD,
                 S::Clock => CLOCK | SECOND,
                 s => s.island().map_or(0, |i| topics(st, &What::Island(i))),
             };
             st.cfg.status.signs.iter().flatten().fold(0, |all, s| all | one(s))
         }
-        What::Settings(Page::Tiles) => VIEW | ICONS | TILES,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS | MAIL | PHONE | DISCORD,
+        // What is found there comes from all pages, and they are about all there is. Only what never stands still is left out.
+        What::Settings(_) | What::Welcome(_) => !(MEDIA | SOUND | TIMER | SECOND | SEARCH | TRAY | PRIVACY | CPU | MEMORY),
     }
 }
 
@@ -235,7 +237,9 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}", st.start)),
-        What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
+        // What this one has brought stays the same while GitHub is asked.
+        What::Update(Which::Own) => ("updated".into(), String::new()),
+        What::Update(Which::Newest) => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Desk => ("desk".into(), format!("{:?}", st.desks.shelf)),
         What::Memos => {
             side = format!("{:?}", st.memos.book);
@@ -300,7 +304,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
-        What::Update => update::size(st, sh, ctx),
+        What::Update(which) => update::size(st, sh, ctx, *which),
         What::Desk => desk::size(st, ctx),
         What::Tiles => tiles::size(st, ctx),
         What::Memos => memos::size(ctx),
@@ -371,7 +375,7 @@ fn own_hue(st: &State, w: &What, monitor: isize) -> Color {
         What::Quick(Quick::Sound) | What::Player => ROSE,
         What::Tiles => CORAL,
         What::Memos | What::Weather => SUN,
-        What::Downloads | What::Update => MINT,
+        What::Downloads | What::Update(_) => MINT,
         What::Phone | What::Quick(Quick::Power) => LEAF,
         _ => SKY,
     }
@@ -383,7 +387,7 @@ fn told_hue(st: &State) -> Color {
         Some(To::Desk) => IRIS,
         Some(To::Tiles) => CORAL,
         Some(To::Memo(_)) => SUN,
-        Some(To::Downloads(_) | To::Update) => MINT,
+        Some(To::Downloads(_) | To::Update(_)) => MINT,
         Some(To::Todo(_) | To::Phone(..) | To::Handed(_)) => LEAF,
         _ => SKY,
     }
@@ -440,7 +444,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
-        What::Update => update::draw(ui),
+        What::Update(which) => update::draw(ui, *which),
         What::Desk => desk::draw(ui),
         What::Tiles => tiles::draw(ui),
         What::Memos => memos::draw(ui),
@@ -476,7 +480,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
-        What::Update => update::body(ui),
+        What::Update(which) => update::body(ui, *which),
         What::Desk => desk::body(ui),
         What::Tiles => tiles::body(ui),
         What::Memos => memos::body(ui),
@@ -503,8 +507,233 @@ pub fn side(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render;
+    use crate::ui::{tests::Easel, Role};
+    use smooth_compose::{scene::Scene, Painter};
+    use smooth_core::rect;
     fn state() -> State {
         State::new(Default::default(), Default::default())
+    }
+
+    /// What of the state each topic is about: two of them trade it, as when the app hears of something and says so.
+    type Trade = fn(&mut State, &mut State);
+    fn trades() -> Vec<(&'static str, u64, Trade)> {
+        use topic::*;
+        macro_rules! trades {
+            ($($name:literal $topics:expr, $($f:ident).+ $(, $($g:ident).+)*;)*) => {
+                vec![$(($name, $topics, |a, b| {
+                    std::mem::swap(&mut a.$($f).+, &mut b.$($f).+);
+                    $(std::mem::swap(&mut a.$($g).+, &mut b.$($g).+);)*
+                })),*]
+            };
+        }
+        trades! {
+            "the time" CLOCK | AGENDA | GITHUB, now;
+            "a song" MEDIA, track, cover, silent;
+            "its words" MEDIA, lyrics;
+            "the sound" SOUND, sound;
+            "how bright it is" SOUND, screens;
+            "how loud an app is" SOUND | LIVE, volume_of;
+            "the network" NET, net;
+            "the battery" POWER, battery;
+            "the ways to save power" POWER, saver, mode, plans;
+            "the night light" POWER, night;
+            "the dark mode" POWER, all_dark;
+            "the drives" POWER, drives, ejecting;
+            "the windows" APPS, wins, owner, away, tasks, order, active, opened;
+            "who asks for a look" APPS, attention, blinking;
+            "the badges" APPS, badges;
+            "how far they are" APPS, progress;
+            "their numbers" APPS, numbers;
+            "the desktops" APPS, virtuals;
+            "the names of programs" APPS | STATS, names;
+            "the apps" APPS | SEARCH, apps;
+            "the icons" ICONS, icons;
+            "the notifications" NOTES, notes, notes_denied, unfolded;
+            "the tray" TRAY, tray;
+            "the weather" WEATHER, weather;
+            "the calendars" AGENDA, events;
+            "own events" AGENDA, own;
+            "what is to be done" LISTS | AGENDA, todos;
+            "what was copied" LISTS, stash, clips;
+            "a timer" TIMER, timer;
+            "what is found" SEARCH, results, sums;
+            "the row that is chosen" SEARCH | VIEW, selected;
+            "files of late" SEARCH, recent;
+            "the limits" LIMITS, accounts, found;
+            "the agents" LIMITS, agents, claude;
+            "the days at GitHub" GITHUB, github;
+            "the time at the screen" SCREEN, screen;
+            "the wallpapers" WALL, wallpapers;
+            "the wallpaper" WALL, desktops;
+            "what is written" EDIT, drafts, field;
+            "who listens" PRIVACY, in_use;
+            "a message" LIVE | NOTES, toast;
+            "a code" LIVE, code;
+            "a picture of the screen" LIVE, shot;
+            "a hint" LIVE, hint;
+            "a new version" UPDATE, update;
+            "the players" PLAYERS, players;
+            "the spaces" DESK, desks;
+            "the tiles" TILES, tiles;
+            "the notes" MEMOS, memos;
+            "the downloads" DOWNLOADS, downloads;
+            "the mails" MAIL, mail;
+            "the phone" PHONE, phone;
+            "a call" DISCORD, discord;
+            "the processor" CPU, cpu, stats.cpu;
+            "the memory" MEMORY, stats.mem_used, stats.mem_total;
+            "the disks" DISKS, stats.disks;
+            "the traffic" TRAFFIC, traffic, stats.down, stats.up;
+            "the graphics card" GPU, gpu, stats.gpus;
+            "what uses them" STATS, top;
+            "the keyboard" KEYBOARD, keyboard;
+        }
+    }
+
+    /// All that `render` has a picture of, read from its code: a new one is in here by itself.
+    fn pictures() -> Vec<String> {
+        let code = include_str!("../render.rs").split_once("pub fn pick(").unwrap().1.split_once("\n}").unwrap().0;
+        let named = |line: &str| line.split("=>").next().unwrap().split('"').skip(1).step_by(2).map(str::to_string).collect::<Vec<_>>();
+        let at = |depth: usize| code.lines().filter(move |l| l.find(|c| c != ' ') == Some(depth)).filter(|l| l.trim_start().starts_with(['"', '|'])).flat_map(named);
+        let mut all: Vec<_> = at(8).chain(at(20).map(|mode| format!("pill-{mode}"))).collect();
+        all.extend(Page::ALL.map(|p| format!("settings-{p:?}")));
+        all.extend(Island::ALL.iter().flat_map(|i| [format!("island-{i:?}"), format!("widget-{i:?}")]));
+        all.extend(["settings-found", "settings-hidden", "settings-pill"].map(str::to_string));
+        assert!(all.len() > 300, "only {} pictures", all.len());
+        all.into_iter().map(|n| n.to_lowercase()).collect()
+    }
+    /// Otherwise what is on the screen would be out of date until something else happens.
+    #[test]
+    fn a_view_hears_of_all_that_it_shows() {
+        let easel = Easel::new();
+        let (gfx, picture) = (easel.gfx(), smooth_compose::Bitmap::new(8, 8, vec![200; 256]));
+        let mut deaf = std::collections::BTreeSet::new();
+        for name in pictures() {
+            let mut st = render::full(Default::default());
+            if name.starts_with("search") {
+                st.settings = settings::all(gfx, &st);
+            }
+            let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
+            // The settings name the apps that something was chosen for.
+            let c = &mut st.cfg;
+            for v in [&mut c.bar.hidden_apps, &mut c.bar.always_show, &mut c.search.hidden, &mut c.alerts.muted, &mut c.alerts.no_flash, &mut c.pill.quiet, &mut c.tiles.free] {
+                v.push("app-3".into());
+            }
+            // Nothing goes on by itself in the meantime.
+            if let Some(t) = &mut st.track {
+                t.playing = false;
+            }
+            if let Some(t) = &mut st.timer {
+                t.paused.get_or_insert(std::time::Duration::from_secs(90));
+            }
+            // From a day that is full to one where there is nothing at all.
+            let mut other = state();
+            other.notes_denied = true;
+            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+            for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
+                let look = |st: &State| {
+                    let (w, size) = (&w, size(st, &gfx.shared, ctx, &w));
+                    (key(st, w, 1), size, gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), |p| drop(render::view(p, st, ctx, w, p.area(), 0.0))))
+                };
+                let was = look(&st);
+                other.icons.borrow_mut().extend(st.wanted.borrow_mut().drain().map(|k| (k, Some(picture.clone()))));
+                let misses = |st: &mut State, other: &mut State, was: &(Key, (f32, f32), Scene), told: u64, trade: Trade| {
+                    trade(st, other);
+                    let (now, hears) = (look(st), topics(st, &w) & told != 0);
+                    trade(st, other);
+                    // One of another size is painted in any case, and so is another page.
+                    !hears && was.1 == now.1 && change(&was.0, &now.0) == Change::InPlace && was.2.apart(&now.2, (now.1 .0.ceil() as i32, now.1 .1.ceil() as i32)) > 0
+                };
+                for (about, told, trade) in trades() {
+                    // Some of them show how much time is left, and that goes on in the meantime. What is missed is missed every time.
+                    if misses(&mut st, &mut other, &was, told, trade)
+                        && (0..3).all(|_| {
+                            let was = look(&st);
+                            misses(&mut st, &mut other, &was, told, trade)
+                        })
+                    {
+                        deaf.insert(format!("{w:?} shows {about}"));
+                    }
+                }
+            }
+        }
+        assert!(deaf.is_empty(), "and does not hear of it: {deaf:#?}");
+    }
+    /// Whatever does something when it is clicked lights up under the pointer, and the light is the same one everywhere. What is written in
+    /// or dragged shows where the pointer is by itself. Over a large picture light would only dull it.
+    #[test]
+    fn what_can_be_clicked_lights_up() {
+        let easel = Easel::new();
+        let gfx = easel.gfx();
+        let (mut all, mut dark) = (0, std::collections::BTreeSet::new());
+        for name in pictures() {
+            let mut st = render::full(Default::default());
+            if name.starts_with("search") {
+                st.settings = settings::all(gfx, &st);
+            }
+            let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
+            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+            for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
+                let only_said = |size: (f32, f32), draw: &mut dyn FnMut(&mut Painter)| drop(gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), draw));
+                for s in render::parts(gfx, &st, ctx, &w, only_said).iter().flat_map(|part| &part.0.spots) {
+                    // The frame of the chosen window comes with the pointer.
+                    let picture = matches!((&w, &s.act), (What::Switcher, Act::Window(_)) | (What::Clips, Act::Peek | Act::Edit(_)));
+                    let itself = matches!(s.role, Role::Slider | Role::Progress | Role::Field);
+                    if s.glow.is_none() && !matches!(s.act, Act::None) && !picture && !itself {
+                        dark.insert(format!("{w:?}: {}", s.label));
+                    }
+                    all += 1;
+                }
+            }
+        }
+        assert!(all > 5000, "only {all} places");
+        assert!(dark.is_empty(), "nothing shows that these can be clicked: {dark:#?}");
+    }
+    /// White on white is no light. On whatever is painted in a place, in the dark and in the light, one sees that the pointer is there.
+    #[test]
+    fn the_light_can_be_seen_on_everything() {
+        let easel = Easel::new();
+        let gfx = easel.gfx();
+        let (mut all, mut other, mut lost) = (0, 0, std::collections::BTreeSet::new());
+        for theme in ["dark", "light"] {
+            for name in ["quick", "home", "calendar-day", "clips-written", "search", "wifi", "discord", "memos", "settings-mail", "settings-bar", "welcome0", "bar-isles"] {
+                let mut st = render::full(smooth_core::config::Config::parse(&format!("[look]\ntheme = \"{theme}\"\nglass_colour = \"\"\n")).look);
+                let list = render::pick(&mut st, name).unwrap_or_else(|| panic!("nothing is called {name}"));
+                assert_eq!(st.pal.dark, theme == "dark");
+                let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+                for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain([What::Top]).collect() } else { list } {
+                    let pal = palette(&st, &w, 1);
+                    let painted = |(w, h): (f32, f32), draw: &mut dyn FnMut(&mut Painter)| {
+                        let (w, h) = (w.ceil() as u32, h.ceil() as u32);
+                        (w as usize, h as usize, gfx.offscreen(w, h, 1.0, draw).unwrap())
+                    };
+                    let shows = |light: Color, on: [f32; 3]| [light.b, light.g, light.r].iter().zip(on).map(|(l, c)| (l - c).abs() * light.a).sum::<f32>();
+                    let glass = [pal.solid.b, pal.solid.g, pal.solid.r];
+                    for (out, (w1, h1, px)) in render::parts(gfx, &st, ctx, &w, painted) {
+                        for s in out.spots.iter().filter(|s| s.glow.is_some()) {
+                            let along = |a: f32, b: f32, end: usize| (a.max(0.0) as usize..(b.max(0.0) as usize).min(end)).step_by(3);
+                            let at = |x: usize, y: usize| {
+                                let c: [f32; 4] = std::array::from_fn(|i| px[(y * w1 + x) * 4 + i] as f32 / 255.0);
+                                shows(s.light, std::array::from_fn(|i| c[i] + glass[i] * (1.0 - c[3])))
+                            };
+                            let seen: Vec<f32> = along(s.r.y, s.r.bottom(), h1).flat_map(|y| along(s.r.x, s.r.right(), w1).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+                            if seen.is_empty() {
+                                continue;
+                            }
+                            let part = seen.iter().sum::<f32>() / seen.len() as f32 / shows(pal.glow, glass);
+                            all += 1;
+                            other += (s.light != pal.glow) as usize;
+                            if part < 0.3 {
+                                lost.insert(format!("{theme} {w:?}: {}, {part:.2}", s.label));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(all > 500 && other > 20, "{other} of {all}");
+        assert!(lost.is_empty(), "the light is lost on these: {lost:#?}");
     }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {

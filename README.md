@@ -17,8 +17,10 @@ problems with Sheer [here](https://github.com/daimhub/sheer/issues).
 1. Download `sheer.exe` from the [latest release](https://github.com/daimhub/sheer/releases/latest), or `sheer-arm64.exe` for a PC with an ARM processor.
 2. Open it. Three short questions, and the bar is there.
 
-The file is not signed, so Windows may say that it protected your PC: *More info*, then *Run anyway*. The release says what
-the SHA-256 of the file should be, and that it was built by GitHub from the code you see here. The guide says
+The file is not signed and few people have it yet, so you may be asked twice whether you want it. The browser may hold the
+download back: in Microsoft Edge, the three dots beside it, then *Keep*, *Show more* and *Keep anyway*. Then Windows may say
+that it protected your PC: *More info*, then *Run anyway*. The release says what the SHA-256 of the file should be, and that
+it was built by GitHub from the code you see here. The guide says
 [what to do](docs/GUIDE.md#if-microsoft-defender-calls-it-a-trojan) if Microsoft Defender takes it for something else.
 
 | | |
@@ -77,10 +79,10 @@ It works with a finger, with the keyboard and with a screen reader, follows the 
 There is more in the [guide](docs/GUIDE.md). The pictures are drawn by the program itself, with made-up people, files and letters, and show
 several panels at once. The windows in the second one are only drawings.
 
-**Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
-简体中文, 繁體中文 and 한국어. It follows the language of Windows, or the one you choose under *Settings → General*. Another 24 have what comes from Smooth, and
-English for the rest: Bahasa Indonesia, Català, Dansk, Eesti, Hrvatski, Latviešu, Lietuvių, Nederlands, Norsk bokmål, Română, Slovenčina, Slovenščina, Srpski, Suomi, Svenska, Ελληνικά,
-Български, Қазақша, Українська, العربية, فارسی, हिन्दी, বাংলা and ไทย. Arabic and Persian are laid out from right to left.
+**Languages:** Bahasa Indonesia, Català, Čeština, Dansk, Deutsch, Eesti, English, Español, Français, Hrvatski, Italiano, Latviešu, Lietuvių, Magyar, Nederlands,
+Norsk bokmål, Polski, Português, Română, Slovenčina, Slovenščina, Srpski, Suomi, Svenska, Tiếng Việt, Türkçe, Ελληνικά, Български, Қазақша, Русский, Українська,
+العربية, فارسی, हिन्दी, বাংলা, ไทย, 日本語, 简体中文, 繁體中文 and 한국어. It follows the language of Windows, or the one you choose under *Settings → General*. Arabic and
+Persian are laid out from right to left. A sentence that sounds odd to you is [one line to correct](CONTRIBUTING.md#languages).
 
 ## Your taskbar always comes back
 

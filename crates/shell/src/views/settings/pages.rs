@@ -365,18 +365,16 @@ pub(super) fn rows(l: &mut List, p: Page) {
         Page::Discord => discord_page(l),
         Page::About => about(l),
     }
-    let (what, keys) = reset(p);
-    let cfg = &l.ui.st.cfg;
     let there = if l.names.is_some() {
         // Start finds one of them, and not the same words for every page.
         p == Page::About
     } else {
         // While something is looked for this is done for every page, and then only what is found is worth the time.
-        l.seeks.is_some() || cfg.reset(&keys) != *cfg
+        l.seeks.is_some() || l.ui.st.strays(p)
     };
     if there {
         l.apart();
-        l.button(what, tr("What you pinned, hid or named stays"), tr("Reset"), Act::Open(What::Menu(Menu::Reset(p))));
+        l.button(reset(p).0, tr("What you pinned, hid or named stays"), tr("Reset"), Act::Open(What::Menu(Menu::Reset(p))));
     }
 }
 
@@ -1590,7 +1588,7 @@ fn about(l: &mut List) {
     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
     match (&u.stage, u.newer()) {
         (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-        (_, Some(r)) => l.button(&title, &tr("Sheer {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+        (_, Some(r)) => l.button(&title, &tr("Sheer {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update(Which::Newest))),
         (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
         (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
         (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
@@ -1607,7 +1605,9 @@ fn about(l: &mut List) {
     let page = |repo: &str, rest: &str| Act::Url(format!("https://github.com/{repo}{rest}"));
     l.button(tr("Source code"), tr("Yours to use, to change and to pass on"), tr("Open"), page(SOURCE, ""));
     l.button(&format!("Smooth {}", smooth_core::BASE), tr("By fursonek and others. Sheer is built on it"), tr("The original"), page(ORIGINAL, ""));
-    l.button(tr("Licences"), tr("Of the typeface and of everything else in here"), tr("Open"), page(SOURCE, &format!("/blob/v{}/THIRD-PARTY.md", Version::own())));
+    // One that was never published has no place of its own there.
+    let at = u.show(Which::Own).page.map_or("main".into(), |_| format!("v{}", Version::own()));
+    l.button(tr("Licences"), tr("Of the typeface and of everything else in here"), tr("Open"), page(SOURCE, &format!("/blob/{at}/THIRD-PARTY.md")));
     l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
     l.section(tr("What stays here"));
     l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));

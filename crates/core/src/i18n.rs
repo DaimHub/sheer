@@ -9,9 +9,11 @@
 //! commas between them. They are understood next to the English ones.
 //!
 //! `build.rs` packs the files. A language that is not in use costs a few kilobytes of the program and no memory. What this copy
-//! adds to a language is in `lang/ours`: texts of its own, and more words to understand, which only English and French have.
+//! adds to a language is in `lang/ours`: texts of its own, which every language has, and more words to understand. Of those only
+//! English and French have all. What the program itself says about something that comes again is understood in every language.
+use crate::every::Each;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What the user's setting says to follow the system.
@@ -166,9 +168,35 @@ pub struct Words {
     pub tonight: Phrases,
     pub when: When,
 }
-/// The words of the longer ways to say when, see `quickadd::when`. English and French have them.
+/// Something the program itself says about what comes again, such as `alle {} Tage`, as it is looked for in what somebody types.
+pub struct Again {
+    pub each: Each,
+    /// Its words as `quickadd::plain` leaves them, those before the gap and those behind it.
+    pub before: Vec<String>,
+    pub behind: Vec<String>,
+    /// In the gap is a number, or days of the week.
+    pub gap: bool,
+    /// Written together with it: `{}시간마다`.
+    pub end: String,
+    /// Without a gap it says its number itself: `co godzinę`.
+    pub n: u64,
+}
+impl Again {
+    fn new(en: &str, form: &str, n: u64, no_spaces: bool) -> Again {
+        // A digit in the gap, so that it comes apart like what somebody types.
+        let form = form.replace("{}", if no_spaces { " 0 " } else { "0" }).replace(':', "");
+        let mut before: Vec<String> = form.split_whitespace().map(crate::quickadd::plain).filter(|w| !w.is_empty()).collect();
+        let at = before.iter().position(|w| w.starts_with('0'));
+        let behind = at.map_or(vec![], |at| before.split_off(at + 1));
+        let end = at.and_then(|_| before.pop()).map_or(String::new(), |w| w.trim_start_matches('0').trim_start_matches('.').into());
+        Again { each: Each::of(en), before, behind, gap: at.is_some(), end, n }
+    }
+}
+/// The words of the longer ways to say when, see `quickadd::when`. English and French have all of them, the others only `again`
+/// and how they write the day of a month.
 #[derive(Default)]
 pub struct When {
+    pub again: Vec<Again>,
     /// "every", "tous les", and how "every other" goes on.
     pub every: Phrases,
     pub other: Phrases,
@@ -196,6 +224,8 @@ pub struct When {
     pub first: Phrases,
     /// Behind the number of a day, such as `th`.
     pub ordinals: Phrases,
+    /// The same as a word of its own: `5 числа`.
+    pub day_words: Phrases,
     /// Morning, noon, afternoon and evening.
     pub parts: Vec<Phrases>,
     pub this: Phrases,
@@ -254,6 +284,7 @@ impl Words {
             "spans" => &mut w.spans,
             "first" => &mut w.first,
             "when_ordinals" => &mut w.ordinals,
+            "day_words" => &mut w.day_words,
             "parts" => return w.parts = lists(value),
             "this" => &mut w.this,
             "when_tonight" => &mut w.tonight,
@@ -380,6 +411,7 @@ impl Head {
             units: vec![],
             words: Words::default(),
         };
+        let mut again = vec![];
         for (key, value) in source.lines().filter_map(|l| l.trim_start_matches('@').split_once(" = ")).map(|(k, v)| (k, v.trim())) {
             match key {
                 "name" => c.name = value,
@@ -416,10 +448,20 @@ impl Head {
                 k => {
                     if let Some(k) = k.strip_prefix("add_") {
                         c.words.set(k, value);
+                    } else if let Some(k) = k.strip_prefix("again ") {
+                        again.push((k, value));
                     }
                 }
             }
         }
+        for (means, value) in again {
+            for (i, form) in value.split('|').enumerate() {
+                let n = (1..200).find(|n| !value.contains('|') || c.rule.form(*n) == i).unwrap_or(1);
+                c.words.when.again.push(Again::new(means, form, n, c.words.no_spaces));
+            }
+        }
+        // Without a word it would be found everywhere.
+        c.words.when.again.retain(|a| a.gap || !a.before.is_empty());
         c.words.when.months = [&c.months[..], &c.months_nominative].concat();
         c.words.when.day_first = c.long_date.find("{day}") < c.long_date.find("{month}");
         c.words.months.resize(12, vec![]);
@@ -502,15 +544,29 @@ pub fn find(code: &str) -> Option<&'static Locale> {
     LOCALES.iter().find(|l| l.code == code)
 }
 
-static LANGUAGE: AtomicUsize = AtomicUsize::new(SOURCE);
+#[cfg(not(test))]
+static LANGUAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(SOURCE);
+// Tests run side by side, so each of them has a language of its own.
+#[cfg(test)]
+thread_local!(static OF_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(SOURCE) });
 
+fn in_use() -> usize {
+    #[cfg(test)]
+    return OF_TEST.get();
+    #[cfg(not(test))]
+    LANGUAGE.load(Ordering::Relaxed)
+}
 fn current() -> &'static Locale {
-    &LOCALES[LANGUAGE.load(Ordering::Relaxed)]
+    &LOCALES[in_use()]
 }
 
 /// An unknown code leaves the language English.
 pub fn set_language(code: &str) {
-    LANGUAGE.store(LOCALES.iter().position(|l| l.code == code).unwrap_or(SOURCE), Ordering::Relaxed);
+    let i = LOCALES.iter().position(|l| l.code == code).unwrap_or(SOURCE);
+    #[cfg(test)]
+    OF_TEST.set(i);
+    #[cfg(not(test))]
+    LANGUAGE.store(i, Ordering::Relaxed);
 }
 pub fn language_code() -> &'static str {
     current().code
@@ -578,7 +634,7 @@ pub fn tr(en: &'static str) -> &'static str {
 static MISSED: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
 #[cold]
 fn missing(en: &str) -> &str {
-    if LANGUAGE.load(Ordering::Relaxed) != SOURCE {
+    if in_use() != SOURCE {
         if let Some(all) = MISSED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             all.insert(en.into());
         }
@@ -593,14 +649,14 @@ pub fn missed() -> BTreeSet<String> {
 pub fn english(shown: &str) -> Option<&'static str> {
     current().texts().one.iter().find(|(_, t)| **t == shown).map(|(en, _)| *en)
 }
-/// Whether this text has its translations: every language has the same texts of the original, French those of this copy as well.
+/// Whether this text has its translations: every language has the same texts.
 pub fn known(en: &str) -> bool {
     find("fr").is_some_and(|l| l.texts().one.contains_key(en))
 }
 
 /// What to understand: English, the language in use, and those the user has a keyboard for.
 pub fn words() -> Vec<&'static Words> {
-    let (now, typed) = (LANGUAGE.load(Ordering::Relaxed), TYPED.load(Ordering::Relaxed));
+    let (now, typed) = (in_use(), TYPED.load(Ordering::Relaxed));
     LOCALES.iter().enumerate().filter(|(i, _)| *i == SOURCE || *i == now || typed >> i & 1 == 1).map(|(_, l)| l.words()).collect()
 }
 /// `1 file`, `2 files`: the forms of the language are under `one|many` in its file, English is used without them.
@@ -614,6 +670,14 @@ pub fn plural(n: u64, one: &str, many: &str) -> String {
         f if forms.is_some_and(|all| all.iter().any(|f| f.contains("{}"))) => f.into(),
         f => format!("{n} {f}"),
     }
+}
+
+/// A text with a number in it, such as `every {} days`. A language has one form of it, or as many as it has of a number: the
+/// value holds them with `|` between.
+pub fn counted(en: &'static str, n: u64) -> String {
+    let all = tr(en);
+    let form = all.split('|').nth(if all.contains('|') { current().head().rule.form(n) } else { 0 });
+    form.unwrap_or(en).trim().replace("{}", &n.to_string())
 }
 
 /// `50%`, `50 %` in French, or `%50` in Turkish.
@@ -707,12 +771,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    // The language is one for the whole program, so the tests that change it take turns.
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     #[test]
     fn rules_of_numbers() {
         let of = |r: Rule| [0, 1, 2, 3, 5, 11, 12, 19, 20, 21, 22, 101, 102, 111, 120].map(|n| r.form(n));
@@ -723,7 +781,6 @@ mod tests {
     }
     #[test]
     fn plurals_and_dates() {
-        let _g = alone();
         let f = |n| plural(n, "window", "windows");
         set_language("en");
         assert_eq!((f(1), f(2)), ("1 window".into(), "2 windows".into()));
@@ -767,7 +824,6 @@ mod tests {
     }
     #[test]
     fn from_right_to_left() {
-        let _g = alone();
         let d = crate::date::Date::new(2026, 12, 24);
         set_language("en");
         assert_eq!((rtl(), zero(), together("4 × 3".into())), (false, '0', "4 × 3".into()));
@@ -845,7 +901,6 @@ mod tests {
     }
     #[test]
     fn numbers_and_dates_of_other_languages() {
-        let _g = alone();
         let d = crate::date::Date::new(2026, 12, 24);
         let all = [
             ("cs", "čtvrtek 24. prosince", "Prosinec 2026", "5 oken"),
@@ -922,6 +977,17 @@ mod tests {
                     assert!(c.forms[key].iter().all(|f| !f.is_empty()), "{}: empty form of {key}", l.code);
                 } else {
                     assert_eq!(c.one[key], value.trim(), "{}: packed wrongly: {key}", l.code);
+                    // Those that `counted` says have as many forms as the language has of a number, or one.
+                    let forms: Vec<_> = value.split('|').collect();
+                    if key.starts_with("every {} ") && forms.len() > 1 {
+                        assert_eq!(forms.len(), l.head().rule.forms(), "{}: forms of {key}", l.code);
+                        for (i, form) in forms.iter().enumerate().filter(|(_, f)| !f.contains("{}")) {
+                            let numbers = (0..200).filter(|n| l.head().rule.form(*n) == i).count();
+                            assert!(numbers == 1 && !form.trim().is_empty(), "{}: a form of {key} does not say which number: {form}", l.code);
+                        }
+                        continue;
+                    }
+                    assert_eq!(forms.len(), 1, "{}: forms of {key}", l.code);
                     for mark in ["{}", "{keys}"] {
                         assert_eq!(key.matches(mark).count(), value.matches(mark).count(), "{}: {mark} in {key}", l.code);
                     }
@@ -958,24 +1024,80 @@ mod tests {
             assert!(text.contains("72 °F"), "{}", l.code);
         }
     }
+    /// The same with a to-do, which begins with the word for one.
+    #[test]
+    fn the_example_of_a_to_do_is_one() {
+        let today = crate::date::Date::new(2026, 12, 30);
+        for l in LOCALES.iter() {
+            set_language(l.code);
+            let text = tr("To do: rent on the 5th, every month");
+            let (_, said) = text.split_once([':', '：']).unwrap_or_else(|| panic!("{}: {text}", l.code));
+            let e = crate::quickadd::parse_todo(said, today.at(600), today).unwrap();
+            let every = e.every.map(|e| (e.n, e.unit, e.days));
+            assert_eq!((e.day, every), (crate::date::Date::new(2027, 1, 5), Some((1, crate::every::Unit::Month, 0))), "{}: {text}", l.code);
+            assert!(!e.title.contains(|c: char| c.is_ascii_digit()) && e.title.split(' ').count() < 3, "{}: {}", l.code, e.title);
+        }
+        set_language("en");
+    }
+    /// Somebody who sees "every 2 weeks" writes it like that the next time.
+    #[test]
+    fn what_comes_again_is_understood_as_it_is_said() {
+        use crate::every::{Every, Round, Unit, WORK};
+        let today = crate::date::Date::new(2026, 12, 30);
+        let mut wrong = vec![];
+        for l in LOCALES.iter() {
+            set_language(l.code);
+            let read = |said: &str| crate::quickadd::parse_todo(&format!("Xyz {said}"), today.at(600), today).filter(|e| e.title == "Xyz");
+            let units = [Unit::Day, Unit::Week, Unit::Month, Unit::Year];
+            let counted = [1, 2, 3, 5, 12, 21, 100].into_iter().flat_map(|n| units.map(|u| (n, u, 0)));
+            let days = (0..7).map(|d| 1 << d).chain([0b1001, 0b110_0010, WORK]).map(|d| (1, Unit::Week, d));
+            for (n, unit, days) in counted.chain(days) {
+                let said = Every::new(n, unit, days, today).said();
+                assert!(!said.contains(['{', '|']), "{}: {said}", l.code);
+                // Where words are not kept apart there need not be a space between them.
+                let close = said.replace(", ", "、").replace(' ', "");
+                for said in [Some(said), l.words().no_spaces.then_some(close)].into_iter().flatten() {
+                    if read(&said).and_then(|e| e.every).is_none_or(|e| (e.n, e.unit, e.days) != (n, unit, days)) {
+                        wrong.push(format!("{}: {said}", l.code));
+                    }
+                }
+            }
+            for n in [60, 120, 180, 300, 720, 7, 15, 21, 30, 90] {
+                let said = Round { n, hours: None }.said();
+                if read(&said).and_then(|e| e.round).is_none_or(|r| r.n != n) {
+                    wrong.push(format!("{}: {said}", l.code));
+                }
+            }
+        }
+        set_language("en");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+    #[test]
+    fn a_language_has_its_own_forms_of_what_comes_again() {
+        let all = |code: &str, en, numbers: [u64; 5]| {
+            set_language(code);
+            numbers.map(|n| counted(en, n)).join(", ")
+        };
+        assert_eq!(all("pl", "every {} weeks", [2, 5, 12, 22, 25]), "co 2 tygodnie, co 5 tygodni, co 12 tygodni, co 22 tygodnie, co 25 tygodni");
+        assert_eq!(all("ru", "every {} days", [2, 5, 11, 21, 32]), "каждые 2 дня, каждые 5 дней, каждые 11 дней, каждый 21 день, каждые 32 дня");
+        assert_eq!(all("ar", "every {} hours", [1, 2, 3, 11, 100]), "كل ساعة, كل ساعتين, كل 3 ساعات, كل 11 ساعة, كل 100 ساعة");
+        assert_eq!(all("de", "every {} years", [2, 3, 4, 5, 6]), "alle 2 Jahre, alle 3 Jahre, alle 4 Jahre, alle 5 Jahre, alle 6 Jahre");
+        set_language("en");
+    }
     #[test]
     fn our_own_texts_are_whole() {
         assert!(keys_of(&file("en", true)).is_empty(), "English needs no translation");
         let french = file("fr", true);
-        let mut with = 0;
-        for l in &LOCALES {
+        for l in LOCALES.iter().skip(1) {
             let (code, theirs, own) = (l.code, file(l.code, false), file(l.code, true));
             // The program has had other names, and none of them is left in what it says.
             for was in ["Smooth", "Plinthe"] {
                 assert!(!theirs.contains(was) && !own.contains(was), "{code}: {was}");
             }
-            if keys_of(&own).is_empty() {
-                continue;
-            }
-            with += 1;
+            let missing: Vec<_> = keys_of(&french).difference(&keys_of(&own)).map(|k| k.to_string()).collect();
+            assert!(missing.is_empty(), "{code}: without a translation: {missing:#?}");
             assert_eq!(keys_of(&own), keys_of(&french), "{code}: not the same texts as in French");
             assert!(keys_of(&own).is_disjoint(&keys_of(&theirs)), "{code}: the original has some of them already: {:?}", keys_of(&own).intersection(&keys_of(&theirs)).collect::<Vec<_>>());
         }
-        assert!(with >= 15, "a file has got lost");
     }
 }

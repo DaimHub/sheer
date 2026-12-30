@@ -125,6 +125,11 @@ impl Animated {
     pub fn set(&mut self, value: f32) {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, ..*self };
     }
+    /// All of its way lies somewhere else now, and it goes on there.
+    pub fn shift(&mut self, by: f32) {
+        self.from += by;
+        self.target += by;
+    }
     /// Head for `target`, keeping position and velocity. Returns the starting velocity.
     pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
         let Some(spring) = spring else {
@@ -190,6 +195,10 @@ impl Motion {
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(19.0, 1.0)
+    }
+    /// How long something can be seen that closes up to nothing on that.
+    pub fn vanishing(&self) -> Duration {
+        self.time(320.0)
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
@@ -267,9 +276,14 @@ impl Motion {
             self.time(560.0)
         }
     }
-    /// Hover and press feedback drawn by the app itself.
+    /// What answers the pointer: the light under it, and what gives way to a finger. It never goes too far, or the light would
+    /// flicker and reach over its button.
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
+    }
+    /// How long the light stays when the pointer is on nothing. It may only be crossing the gap between two buttons.
+    pub fn linger(&self) -> Duration {
+        self.time(45.0)
     }
 }
 
@@ -291,6 +305,18 @@ mod tests {
             let m = Motion { speed, ..Default::default() };
             let gone = |part: f32| m.sink().unwrap().sample(0.0, 0.0, 1.0, m.sinking().as_secs_f32() * part).0;
             assert!(gone(0.2) < 0.4 && gone(1.0) > 0.9, "{speed:?}: {} {}", gone(0.2), gone(1.0));
+        }
+    }
+
+    #[test]
+    fn what_closes_up_can_be_seen_doing_so() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            for style in [Style::Springy, Style::Calm] {
+                let m = Motion { speed, style, ..Default::default() };
+                let left = |part: f32| m.retreat().unwrap().sample(1.0, 0.0, 0.0, m.vanishing().as_secs_f32() * part).0;
+                assert!(left(0.2) > 0.6 && left(0.5) > 0.15, "{speed:?}: {} {}", left(0.2), left(0.5));
+                assert!((0..=100).all(|i| left(i as f32 / 100.0) >= 0.0) && left(1.0) < 0.05, "{speed:?}: {}", left(1.0));
+            }
         }
     }
 

@@ -6,6 +6,7 @@ use crate::phones::ANSWER;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::{Para, Shared};
+use smooth_compose::reading::begins_rtl;
 use smooth_compose::{Align, TextStyle};
 use smooth_core::date::{minutes, Date};
 use smooth_core::i18n::{capital, long_date, plural, tr};
@@ -82,6 +83,14 @@ pub fn refusal(n: No) -> &'static str {
 /// How many there are that somebody may want to read.
 pub fn news(p: &Phone) -> usize {
     p.notes.iter().filter(|n| n.clear).count()
+}
+/// What stands for it on the bar. While there is something to read on it, it does not look like the bell of Windows either.
+pub fn sign(p: Option<&Phone>) -> char {
+    if p.is_some_and(|p| news(p) > 0) {
+        g::PHONE_NEWS
+    } else {
+        g::PHONE
+    }
 }
 /// The last of them from each app, the latest first.
 pub fn apps(p: &Phone, most: usize) -> Vec<&Note> {
@@ -236,7 +245,7 @@ fn no_notes(ui: &mut Ui, p: &Phone, here: bool, r: Rect) {
     } else {
         (tr("One moment…"), "", None)
     };
-    nothing(ui, g::BELL, title, sub, again, r);
+    nothing(ui, g::PHONE_NEWS, title, sub, again, r);
 }
 /// What to do on a phone that tells no notifications: Android lets no app read them before the user has said so.
 pub fn leave() -> &'static str {
@@ -399,6 +408,15 @@ pub fn picture(ui: &Ui, app: &str, name: &str, r: Rect) {
         None => letter(ui.p, &ui.c, app, r),
     }
 }
+/// In the corner of a picture: this comes from the phone, although the same app may be on the computer as well.
+pub fn badge(ui: &Ui, picture: Rect) {
+    const SIZE: f32 = 16.0;
+    let c = ui.c;
+    let r = rect(picture.right() - SIZE + 5.0, picture.bottom() - SIZE + 5.0, SIZE, SIZE);
+    ui.p.circle(r.cx(), r.cy(), SIZE / 2.0 + 1.5, c.solid);
+    ui.p.circle(r.cx(), r.cy(), SIZE / 2.0, c.accent);
+    ui.p.icon(g::PHONE, r, 10.0, c.on_accent);
+}
 /// Where the answer is written.
 fn answer(ui: &mut Ui, mut r: Rect) {
     let empty = ui.st.draft(Field::PhoneSay).trim().is_empty();
@@ -421,7 +439,7 @@ fn note(ui: &mut Ui, p: &Phone, n: &Note, here: bool, mut a: Rect) {
         answer(ui, a.cut_bottom(FIELD + 4.0).inset(4.0, 2.0));
         a.cut_bottom(8.0);
     }
-    let h = leaf(ui.p.shared(), p, n, here, a.w).h;
+    let h = leaf(ui.p.shared(), st.rtl, p, n, here, a.w).h;
     ui.out.body = Some((a, h.max(a.h)));
 }
 fn talk(ui: &mut Ui, p: &Phone, t: &Thread, here: bool, mut a: Rect) {
@@ -573,7 +591,7 @@ fn linked(ui: &mut Ui, text: &str, para: &Rc<Para>, x: f32, y: f32, col: smooth_
     ui.p.para_with(para, x, y, col, &parts);
     for (from, to, url) in links {
         for r in para.covers(from, to).into_iter().filter(|r| r.w > 0.0) {
-            let r = r.offset(x, y);
+            let r = ui.p.within(para, x, y, r);
             underline(ui, r, link);
             let s = ui.spot(r.inset(-3.0, -1.0), &url, 6.0, Act::Url(url.clone()));
             s.tip = Some(site(&url).into());
@@ -592,9 +610,9 @@ struct Leaf<'a> {
     said: Vec<(Text, Option<Rc<Para>>, f32)>,
     h: f32,
 }
-fn leaf<'a>(sh: &Shared, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a> {
+fn leaf<'a>(sh: &Shared, rtl: bool, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a> {
     let room = w - 2.0 * EDGE;
-    let some = |s: &str, size, weight| if s.is_empty() { None } else { sh.para(s, size, weight, room) };
+    let some = |s: &str, size, weight| if s.is_empty() { None } else { sh.para(s, size, weight, room, begins_rtl(s).unwrap_or(rtl)) };
     let title = some(&n.title, 17.0, 600);
     let body_y = 8.0 + title.as_ref().map_or(0.0, |t| t.h + 6.0);
     let body = some(&n.body, 13.5, 400);
@@ -611,7 +629,7 @@ fn leaf<'a>(sh: &Shared, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a>
     y += if actions.is_empty() { 0.0 } else { 48.0 };
     let mut said = vec![];
     for (_, words) in p.said.iter().filter(|s| s.0 == n.id) {
-        let para = sh.para(words, 13.5, 400, most(w) - 26.0);
+        let para = sh.para(words, 13.5, 400, most(w) - 26.0, begins_rtl(words).unwrap_or(rtl));
         let h = para.as_ref().map_or(0.0, |p| p.h + 16.0);
         said.push((Text { words: words.clone(), way: Way::Sent, ..Default::default() }, para, y));
         y += h + 3.0;
@@ -621,7 +639,7 @@ fn leaf<'a>(sh: &Shared, p: &Phone, n: &'a Note, here: bool, w: f32) -> Leaf<'a>
 }
 fn note_body(ui: &mut Ui, p: &Phone, n: &Note, here: bool) {
     let (c, w) = (ui.c, ui.p.area().w);
-    let s = leaf(ui.p.shared(), p, n, here, w);
+    let s = leaf(ui.p.shared(), ui.st.rtl, p, n, here, w);
     if let Some(t) = &s.title {
         ui.p.para(t, EDGE, 8.0, c.text);
     }
@@ -693,7 +711,7 @@ fn sheet<'a>(sh: &Shared, st: &State, p: &Phone, t: &'a Thread, w: f32) -> Sheet
             pieces.push((Piece::From(p.people.call(&says(x))), y));
             y += 17.0;
         }
-        let para = if x.words.is_empty() { None } else { sh.para(&x.words, 13.5, 400, most - 26.0) };
+        let para = if x.words.is_empty() { None } else { sh.para(&x.words, 13.5, 400, most - 26.0, begins_rtl(&x.words).unwrap_or(st.rtl)) };
         let h = para.as_ref().map_or(0.0, |p| p.h + 16.0) + files(x);
         pieces.push((Piece::Bubble(x, para, h), y));
         y += h + 3.0;
@@ -780,12 +798,52 @@ fn bubble(ui: &mut Ui, x: &Text, para: Option<Rc<Para>>, r: Rect) {
         y += PICTURE + 4.0;
     }
     let Some(para) = para else { return };
-    let wide = para.covers(0, x.words.chars().count()).iter().map(|r| r.right()).fold(0.0, f32::max).ceil();
-    let q = place(wide + 26.0, y, para.h + 16.0);
+    let q = place(para.wide().ceil() + 26.0, y, para.h + 16.0);
     let (back, front) = if out { (c.accent, c.on_accent) } else { (c.track, c.text) };
     ui.p.fill(q, 16.0, if x.way == Way::Waiting { back.alpha(0.6) } else { back });
     let s = ui.spot(q, &x.words, 16.0, Act::None);
     s.alt = Act::Open(What::Menu(Menu::Words(x.words.clone())));
     s.glow = None;
-    linked(ui, &x.words, &para, q.x + 13.0, q.y + 8.0, front, if out { c.on_accent } else { c.accent });
+    // It has room for more than it takes, on the side where it ends.
+    let x0 = if para.rtl == ui.p.mirrored() { q.x + 13.0 } else { q.right() - 13.0 - para.w };
+    linked(ui, &x.words, &para, x0, q.y + 8.0, front, if out { c.on_accent } else { c.accent });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{screen, state, Easel};
+
+    /// Both can have something new at the same time, right next to each other.
+    #[test]
+    fn what_is_new_on_the_phone_does_not_look_like_windows() {
+        let mut st = crate::render::full(Default::default());
+        let p = &mut st.phone.all[0];
+        assert!(news(p) > 0 && sign(Some(p)) == g::PHONE_NEWS);
+        assert!(![g::BELL, g::PHONE].contains(&g::PHONE_NEWS));
+        // What nobody can put away, such as the song that plays there, is no news.
+        p.notes.retain(|n| !n.clear);
+        assert!(!p.notes.is_empty());
+        assert_eq!([sign(Some(p)), sign(None)], [g::PHONE; 2]);
+    }
+    #[test]
+    fn a_message_stands_in_its_bubble() {
+        let (easel, mut st) = (Easel::new(), state());
+        for (words, rtl) in [("On the map: https://maps.example.org", false), ("على الخريطة: https://maps.example.org", true)] {
+            for (way, mirrored) in [(Way::In, false), (Way::Sent, false), (Way::In, true), (Way::Sent, true)] {
+                st.rtl = mirrored;
+                let x = Text { words: words.into(), way, ..Default::default() };
+                let out = easel.draw(&st, screen(1080.0), (500.0, 60.0), |ui| {
+                    let para = ui.p.shared().para(words, 13.5, 400, 400.0, rtl);
+                    bubble(ui, &x, para, rect(0.0, 0.0, 500.0, 60.0));
+                });
+                let [all, link] = [out.spots[0].r, out.spots[1].r];
+                assert_eq!(all.x < 1.0, (way == Way::In) != mirrored, "{words}: what comes in is where one begins to read");
+                // The text ends with the link, at the edge of the bubble. A link can be clicked a little around it.
+                let (before, behind) = (link.x - all.x, all.right() - link.right());
+                let (begins, ends) = if rtl { (behind, before) } else { (before, behind) };
+                assert!((ends - 10.0).abs() < 1.5 && begins > 50.0, "{words}: {link:?} in {all:?}");
+            }
+        }
+    }
 }

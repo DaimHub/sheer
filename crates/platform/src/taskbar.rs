@@ -45,6 +45,12 @@ pub fn main_bar() -> isize {
     explorer_bars().first().map_or(0, |h| h.0 as isize)
 }
 
+/// Can it be seen, and does it answer? Right after signing in Explorer is still busy with it, and whatever it is asked until then is lost.
+pub fn ready() -> bool {
+    let answers = |h: HWND| unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None) }.0 != 0;
+    explorer_bars().first().is_some_and(|h| unsafe { IsWindowVisible(*h) }.as_bool() && answers(*h))
+}
+
 // Commands of Explorer's taskbar. Microsoft does not document the numbers. The official ways look for the first taskbar and may find
 // ours, or end in a message that no program can open this.
 const RUN: usize = 401;
@@ -227,7 +233,8 @@ fn cover_one(h: HWND) -> bool {
     }
     seen
 }
-fn alpha(h: HWND) -> Option<u8> {
+/// How solid a window is as a whole, where somebody has said so.
+pub(crate) fn alpha(h: HWND) -> Option<u8> {
     let (mut a, mut how) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
     unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut how)) }.ok()?;
     how.contains(LWA_ALPHA).then_some(a)
@@ -250,7 +257,14 @@ fn solid(h: HWND) {
 /// The state of the taskbar before it was hidden. `None`: nobody has hidden it. The note may be gone, with the whole folder, while
 /// the taskbar is still out of sight.
 fn before(note: &Path, bars: &[HWND]) -> Option<u32> {
+    known(note, bars, crate::util::on_trial())
+}
+/// `trial`: only the note counts, because what is marked was hidden by another copy.
+fn known(note: &Path, bars: &[HWND], trial: bool) -> Option<u32> {
     let said = std::fs::read_to_string(note).ok().map(|t| t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
+    if trial {
+        return said;
+    }
     said.or_else(|| {
         let marked = bars.iter().find(|h| !unsafe { GetPropW(**h, CLEAR) }.is_invalid())?;
         let state = unsafe { GetPropW(*marked, STATE) }.0 as isize;
@@ -264,6 +278,10 @@ static RETURNED: AtomicBool = AtomicBool::new(true);
 
 pub fn hidden() -> bool {
     before(&note(), &explorer_bars()).is_some()
+}
+/// Whether that is written down in the folder of this copy.
+pub fn noted() -> bool {
+    note().exists()
 }
 pub fn hide() {
     ask(|| {
@@ -321,9 +339,12 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
-    crate::tray::return_tasks();
     let bars = explorer_bars();
-    let Some(was) = before(&note(), &bars) else { return };
+    let was = before(&note(), &bars);
+    if was.is_some() || !crate::util::on_trial() {
+        crate::tray::return_tasks();
+    }
+    let Some(was) = was else { return };
     if bars.is_empty() {
         // Explorer is not running; it will start with a visible taskbar and the note stays for later.
         return;
@@ -541,6 +562,13 @@ mod tests {
             let bars: Vec<HWND> = (0..2).map(|_| CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap()).collect();
             let note = std::env::temp_dir().join(format!("sheer-taskbar-{}.txt", std::process::id()));
             assert_eq!(before(&note, &bars), None);
+            // One that is only tried out goes by its own note alone.
+            clear(bars[0], ABS_AUTOHIDE);
+            assert_eq!((known(&note, &bars, false), known(&note, &bars, true)), (Some(ABS_AUTOHIDE), None));
+            std::fs::write(&note, ABS_ALWAYSONTOP.to_string()).unwrap();
+            assert_eq!(known(&note, &bars, true), Some(ABS_ALWAYSONTOP));
+            std::fs::remove_file(&note).unwrap();
+            solid(bars[0]);
             for was in [0, ABS_AUTOHIDE, ABS_ALWAYSONTOP, ABS_AUTOHIDE | ABS_ALWAYSONTOP] {
                 std::fs::write(&note, was.to_string()).unwrap();
                 assert_eq!((before(&note, &bars), before(&note, &[])), (Some(was), Some(was)));

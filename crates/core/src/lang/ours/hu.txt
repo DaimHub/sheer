@@ -1,3 +1,4 @@
+@add_when_ordinals = -jén, -án, -én
 The original = Az eredeti
 Beside {} = {} mellett
 It keeps the taskbar and the keys = Nála marad a tálca és a billentyűk
@@ -116,7 +117,7 @@ every {} months = {} havonta
 every year = minden évben
 every {} years = {} évente
 Type a calculation = Írj be egy számítást
-15% of 80, 80+20%, 2*(3+4) = 80 15%-a, 80+20%, 2*(3+4)
+15% of 80, 80+20%, 2*(3+4) = 80 × 15%, 80+20%, 2*(3+4)
 Go on with it = Folytatás ezzel
 Forget all calculations = Minden számítás elfelejtése
 Remember calculations = Számítások megjegyzése

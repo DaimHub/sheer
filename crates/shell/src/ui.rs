@@ -81,6 +81,8 @@ pub mod g {
     pub const MOUSE: char = '\u{E962}';
     pub const GAMEPAD: char = '\u{E7FC}';
     pub const PHONE: char = '\u{E8EA}';
+    /// The same while it has news. The bell is for what Windows has to say.
+    pub const PHONE_NEWS: char = '\u{E877}';
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
@@ -160,6 +162,8 @@ pub struct Spot {
     pub role: Role,
     /// Corner radius of the hover highlight; `None`: no highlight.
     pub glow: Option<f32>,
+    /// The colour of that. It depends on what is painted there, so nobody has to say it.
+    pub light: Color,
     /// A slider's value.
     pub value: f32,
     /// Shown in a bubble while hovering.
@@ -524,6 +528,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         // What lights up is as round as what it lies on.
         for s in &mut out.spots {
             s.glow = s.glow.map(|q| self.p.corner(s.r, q));
+            s.light = self.p.under(s.r).map_or(self.c.glow, |c| self.c.glow_on(c));
         }
         if let Some((r, q)) = &mut out.ring {
             *q = self.p.corner(*r, *q);
@@ -608,6 +613,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             detail: String::new(),
             role: Role::Button,
             glow: Some(glow),
+            light: self.c.glow,
             value: 0.0,
             tip: None,
             drag: None,
@@ -1054,6 +1060,9 @@ pub mod tests {
             let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
             Self { gfx: smooth_compose::Gfx::new().unwrap(), _queue }
         }
+        pub fn gfx(&self) -> &Rc<smooth_compose::Gfx> {
+            &self.gfx
+        }
         pub fn draw(&self, st: &State, ctx: Ctx, (w, h): (f32, f32), view: impl FnOnce(&mut Ui)) -> Out {
             let mut out = Out::default();
             let paint = |p: &mut Painter| {
@@ -1069,6 +1078,16 @@ pub mod tests {
     }
     pub fn state() -> State {
         State::new(Default::default(), Default::default())
+    }
+    /// Numbers drawn by lot below what is asked for, the same ones every time.
+    pub fn lots() -> impl FnMut(usize) -> usize {
+        let mut now = 0x9E37_79B9_7F4A_7C15_u64;
+        move |below| {
+            now ^= now << 13;
+            now ^= now >> 7;
+            now ^= now << 17;
+            (now >> 11) as usize % below
+        }
     }
     pub fn screen(h: f32) -> Ctx {
         Ctx { w: 1920.0, h, ..Default::default() }

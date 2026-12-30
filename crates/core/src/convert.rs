@@ -173,9 +173,53 @@ static UNITS: &[Unit] = &[
     unit(Angle, By(180.0 / std::f64::consts::PI), "rad", "рад", "radian|radians|radiant|radianti|radianes|radianos"),
 ];
 
-/// Words between the two units. Many leave them out.
-const INTO: &[&str] =
-    &["in", "to", "into", "as", "en", "vers", "nach", "a", "em", "para", "na", "do", "v", "w", "в", "на", "kac", "kaç", "sang", "を", "は", "到", "是", "等于", "等於", "=", "->", "=>", "→"];
+/// Words between the two units, of all languages. Many leave them out.
+const INTO: &[&str] = &[
+    "in",
+    "to",
+    "into",
+    "as",
+    "en",
+    "vers",
+    "nach",
+    "a",
+    "em",
+    "para",
+    "na",
+    "do",
+    "v",
+    "w",
+    "i",
+    "til",
+    "till",
+    "naar",
+    "u",
+    "uz",
+    "į",
+    "în",
+    "ke",
+    "σε",
+    "в",
+    "на",
+    "у",
+    "إلى",
+    "الى",
+    "به",
+    "เป็น",
+    "kac",
+    "kaç",
+    "sang",
+    "を",
+    "は",
+    "到",
+    "是",
+    "等于",
+    "等於",
+    "=",
+    "->",
+    "=>",
+    "→",
+];
 
 /// What was typed as a conversion, and what it comes to.
 #[derive(Clone, Debug, PartialEq)]
@@ -520,6 +564,15 @@ mod tests {
         assert_eq!(comma("1,5 km en m"), ("1500 m".into(), "1500".into()));
         assert_eq!(comma("5 mi en km"), ("8,04672 km".into(), "8,04672".into()));
         assert_eq!(comma("200 min en h"), ("3h 20m".into(), "3,33333".into()));
+    }
+    /// What the settings show as an example can be typed like that.
+    #[test]
+    fn the_examples_of_every_language_are_right() {
+        for l in crate::i18n::locales() {
+            let text = l.text("“5 mi in km” or “72 °F”, worked out on this PC");
+            let said: Vec<_> = text.split(['“', '”', '„', '«', '»', '「', '」']).collect();
+            assert_eq!([said[1], said[3]].map(shown), ["8.04672 km", "22.22 °C"], "{}: {text}", l.code);
+        }
     }
     #[test]
     fn without_a_second_unit_it_is_the_other_way_of_measuring() {

@@ -115,6 +115,19 @@ fn set_aside(h: HWND) -> bool {
 pub fn stays(h: isize) -> bool {
     on_taskbar(hwnd(h), || false) == Some(None)
 }
+/// Can the user take hold of it, whether the taskbar shows it or not? A dialog is one of those, or a palette, but no menu.
+pub fn movable(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let (style, ex) = (WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32), WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32));
+        holds(style, ex) && !cloaked(w) && pid(w) != GetCurrentProcessId()
+    }
+}
+/// The same, by its looks.
+fn holds(style: WINDOW_STYLE, ex: WINDOW_EX_STYLE) -> bool {
+    let framed = style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME);
+    style.contains(WS_VISIBLE) && framed && !click_through(ex) && !ex.contains(WS_EX_NOACTIVATE)
+}
 /// Would the taskbar show it? `None` for what is no window of an app at all, otherwise whether something speaks against it.
 /// `away`: whether a hidden one counts nevertheless.
 fn on_taskbar(h: HWND, away: impl FnOnce() -> bool) -> Option<Option<Aside>> {
@@ -246,6 +259,15 @@ pub fn monitor_of(h: isize) -> isize {
 pub fn foreground() -> isize {
     unsafe { id(GetForegroundWindow()) }
 }
+/// The window with the keyboard, or 0 while only the desktop or the taskbar has it, as when there is no other.
+pub fn front_app() -> isize {
+    let h = foreground();
+    if matches!(class(hwnd(h)).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        0
+    } else {
+        h
+    }
+}
 /// Does the program in front show a menu? `known` are the windows on the taskbar, which are none.
 pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
     let h = foreground();
@@ -366,6 +388,12 @@ pub fn let_forward() {
     }
 }
 
+/// How large things are on a monitor, 96 without any scale.
+fn monitor_dpi(m: HMONITOR) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    let _ = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x
+}
 /// Where a window ends up when it is dropped somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Landing {
@@ -391,11 +419,7 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
             let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             GetMonitorInfoW(m, &mut i).as_bool().then_some(i)
         };
-        let dpi = |m: HMONITOR| {
-            let (mut x, mut y) = (96, 96);
-            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-            x as f32
-        };
+        let dpi = |m: HMONITOR| monitor_dpi(m) as f32;
         let (was, to) = (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
         let (old, new) = (info(was)?, info(to)?);
         let hidden = IsIconic(w).as_bool();
@@ -601,6 +625,28 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     !framed || exclusive()
 }
 
+/// What there is to see of `part` of a window that is at `whole`: nothing if it is wholly see-through, `alpha` 0, and only its shape
+/// if it is cut to one. `cut` is around that, counted from the corner of the window.
+fn left_to_see(part: RECT, whole: RECT, alpha: Option<u8>, cut: Option<RECT>) -> Option<RECT> {
+    let c = cut.map_or(whole, |c| RECT { left: whole.left + c.left, top: whole.top + c.top, right: whole.left + c.right, bottom: whole.top + c.bottom });
+    let q = RECT { left: part.left.max(c.left), top: part.top.max(c.top), right: part.right.min(c.right), bottom: part.bottom.min(c.bottom) };
+    (alpha != Some(0) && q.left < q.right && q.top < q.bottom).then_some(q)
+}
+fn to_see(w: HWND, part: RECT) -> Option<RECT> {
+    let (mut whole, mut cut) = (RECT::default(), RECT::default());
+    unsafe {
+        GetWindowRect(w, &mut whole).ok()?;
+        let cut = (GetWindowRgnBox(w, &mut cut) != RGN_ERROR).then(|| {
+            // Windows enlarges the window of a program that knows nothing of the scale. In case it does not say so of the shape, that
+            // is taken for the larger one: a game that is cut to all of its window covers the screen.
+            let (its, here) = (GetDpiForWindow(w).max(96), monitor_dpi(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)));
+            let up = |v: i32| if here > its { ((v as i64 + 1) * here as i64 / its as i64) as i32 } else { v };
+            RECT { left: cut.left, top: cut.top, right: cut.left + up(cut.right - cut.left), bottom: cut.top + up(cut.bottom - cut.top) }
+        });
+        left_to_see(part, whole, crate::taskbar::alpha(w), cut)
+    }
+}
+
 /// Windows behind the desktop. There are none, until Win+D raises it over a game that does not let itself be minimised.
 pub fn behind_desktop() -> Vec<isize> {
     let below = |h: &HWND| unsafe { GetWindow(*h, GW_HWNDNEXT).ok() };
@@ -608,7 +654,7 @@ pub fn behind_desktop() -> Vec<isize> {
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
 }
 
-/// The monitor a window covers completely, taskbar area included.
+/// The monitor that a window is as large as, taskbar area included. It may still be one that nobody can see, see `hides`.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
         let w = hwnd(h);
@@ -634,6 +680,38 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running()).then_some(m.0 as isize)
+    }
+}
+/// The monitor on which a window hides everything else.
+pub fn hides(h: isize) -> Option<isize> {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    fullscreen(h).filter(|m| unsafe { GetMonitorInfoW(HMONITOR(*m as _), &mut i) }.as_bool() && to_see(hwnd(h), i.rcMonitor).is_some_and(|r| covers(r, i.rcMonitor)))
+}
+/// A window that was chosen while another one hid its screen. A game is often above everything as long as it has the keyboard, and lets go
+/// of that some time after it has lost it. It lands in front of all ordinary windows then, so also of the one that was chosen.
+pub struct Chosen {
+    win: isize,
+    since: Instant,
+}
+impl Chosen {
+    pub fn new(win: isize) -> Chosen {
+        Chosen { win, since: Instant::now() }
+    }
+    /// See to it that it is in front. Returns after how many milliseconds to look again, as long as that is worth it.
+    pub fn look(&self) -> Option<u64> {
+        let t = self.since.elapsed().as_millis() as u64;
+        if root_owner(foreground()) == root_owner(self.win) {
+            let (w, m) = (hwnd(self.win), Some(monitor_of(self.win)));
+            let before = |w: &HWND| unsafe { GetWindow(*w, GW_HWNDPREV).ok() };
+            let on_top = |w: HWND| WINDOW_EX_STYLE(unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+            if std::iter::successors(before(&w), before).take(1000).take_while(|w| !on_top(*w)).any(|w| hides(id(w)) == m) {
+                let _ = unsafe { SetWindowPos(w, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+            }
+        } else if t > 300 {
+            // Somebody has gone on to another one.
+            return None;
+        }
+        (t < 1500).then_some(t.max(60))
     }
 }
 /// Is this a window for a moment, right over `ours`? A screenshot tool puts one over everything, and the taskbar would not show
@@ -679,7 +757,7 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         if IsZoomed(w).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize != monitor {
             return false;
         }
-        seen(w).is_some_and(|q| q.left < r && q.right > l && q.top < b && q.bottom > t)
+        seen(w).and_then(|q| to_see(w, q)).is_some_and(|q| q.left < r && q.right > l && q.top < b && q.bottom > t)
     }
 }
 /// Where a window is, without the invisible edges that are there to be grabbed.
@@ -705,7 +783,8 @@ pub fn fills(h: isize, monitor: isize) -> bool {
             return false;
         }
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        IsZoomed(w).as_bool() || GetMonitorInfoW(m, &mut i).as_bool() && seen(w).is_some_and(|r| covers(r, i.rcWork))
+        let Some(q) = seen(w).and_then(|q| to_see(w, q)) else { return false };
+        IsZoomed(w).as_bool() || GetMonitorInfoW(m, &mut i).as_bool() && covers(q, i.rcWork)
     }
 }
 fn is_shell_overlay(class: &str, exe: &str) -> bool {
@@ -838,8 +917,8 @@ pub enum Change {
     /// which may also be `List`.
     Grabbed(isize),
     Dropped(isize),
-    /// The window in front moved or changed size.
-    Moved,
+    /// The window in front moved or changed size. It is named if the user held the Windows key then: whoever asks later may be too late.
+    Moved(Option<isize>),
     /// The same of the one that is followed, for every step it takes; see `follow`.
     Followed,
     /// A taskbar window of Explorer was shown.
@@ -929,7 +1008,7 @@ thread_local! {
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     /// Listens to the thread of the banner that is there.
     static BANNERS: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
-    static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static MOVED: Cell<Option<(Instant, Option<isize>)>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -952,12 +1031,12 @@ pub fn watch(post: Post<Change>) {
                 if id(h) == STEPS.load(Relaxed) && !STEPPED.swap(true, SeqCst) {
                     tell(Change::Followed);
                 }
-                let now = Instant::now();
-                if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
+                let (now, by_keys) = (Instant::now(), crate::keys::win_down().then(|| id(h)));
+                if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|(t, was)| now - t < MOVES && (by_keys.is_none() || by_keys == was)) {
                     return;
                 }
-                MOVED.set(Some(now));
-                Change::Moved
+                MOVED.set(Some((now, by_keys)));
+                Change::Moved(by_keys)
             }
             EVENT_OBJECT_SHOW => {
                 if let Some(b) = &*SHOWS {
@@ -1082,6 +1161,7 @@ pub fn says(exe: &str, what: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU32;
 
     #[test]
     fn a_banner_is_wider_than_the_notification_centre() {
@@ -1098,6 +1178,185 @@ mod tests {
         assert_eq!([to(3, true), to(1, true), to(2, true)], [Some(1), Some(2), Some(3)]);
         assert_eq!([to(3, false), to(1, false), to(9, false)], [Some(2), Some(3), None]);
         assert_eq!(beside(&all[..1], 1, true), None, "nowhere to go");
+    }
+    /// Some programs keep a window as large as the screen that nobody can see, or that is cut to a small shape.
+    #[test]
+    fn a_window_is_only_where_it_can_be_seen() {
+        let mut dice = 0x9E37_79B9_7F4A_7C15u64;
+        let mut roll = |n: i32| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            ((dice >> 20) % n as u64) as i32
+        };
+        for _ in 0..20_000 {
+            let mut some = |from: i32, room: i32| {
+                let (l, t) = (from + roll(room), from + roll(room));
+                RECT { left: l, top: t, right: l + roll(room), bottom: t + roll(room) }
+            };
+            let (whole, cut, inner) = (some(-20, 60), some(-10, 50), some(-5, 20));
+            let part = RECT { left: whole.left + inner.left.max(0), top: whole.top + inner.top.max(0), right: whole.right, bottom: whole.bottom };
+            let (alpha, cut) = ([None, Some(0), Some(1), Some(255)][roll(4) as usize], (roll(3) > 0).then_some(cut));
+            let there = left_to_see(part, whole, alpha, cut);
+            let within = |r: &RECT, x: i32, y: i32| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            for (x, y) in (0..12).map(|_| (roll(140) - 40, roll(140) - 40)) {
+                let shape = cut.is_none_or(|c| within(&c, x - whole.left, y - whole.top));
+                let seen = alpha != Some(0) && within(&whole, x, y) && within(&part, x, y) && shape;
+                assert_eq!(there.is_some_and(|q| within(&q, x, y)), seen, "{x} {y} in {part:?} of {whole:?}, {alpha:?}, {cut:?}");
+            }
+        }
+        unsafe {
+            let w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("large"), WS_POPUP, 0, 0, 60, 40, None, None, None, None).unwrap();
+            let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize;
+            let on = |alpha: u8, x: i32| {
+                SetLayeredWindowAttributes(w, COLORREF(0), alpha, LWA_ALPHA).unwrap();
+                reaches(id(w), m, (x, 10, x + 5, 15))
+            };
+            assert_eq!([on(255, 5), on(0, 5), on(1, 5), on(255, 70)], [true, false, true, false]);
+            SetWindowRgn(w, Some(CreateRectRgn(20, 0, 30, 40)), false);
+            assert_eq!([on(255, 5), on(255, 22), on(0, 22)], [false, true, false]);
+            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            assert!(GetMonitorInfoW(HMONITOR(m as _), &mut i).as_bool());
+            let q = i.rcMonitor;
+            let (wide, high) = (q.right - q.left, q.bottom - q.top);
+            // Ours do not count, see `fullscreen`, so only what is seen is asked here.
+            for over in [0, 8] {
+                SetWindowPos(w, None, q.left - over, q.top - over, wide + 2 * over, high + 2 * over, SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+                let all = |alpha: u8, cut: Option<[i32; 4]>| {
+                    SetLayeredWindowAttributes(w, COLORREF(0), alpha, LWA_ALPHA).unwrap();
+                    SetWindowRgn(w, cut.map(|c| CreateRectRgn(c[0], c[1], c[2], c[3])), false);
+                    to_see(w, q).is_some_and(|r| covers(r, q))
+                };
+                assert_eq!([all(255, None), all(1, None), all(0, None)], [true, true, false]);
+                assert!(all(255, Some([over, over, over + wide, over + high])), "cut along the edges of the screen");
+                assert!(!all(255, Some([over, over, over + wide, over + 60])), "a strip at the top");
+                assert!(!all(255, Some([0, 0, 0, 0])), "nothing at all");
+            }
+            DestroyWindow(w).unwrap();
+        }
+    }
+    #[test]
+    fn what_the_user_can_take_hold_of() {
+        assert!(holds(WS_VISIBLE | WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0)));
+        assert!(holds(WS_VISIBLE | WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW), "a palette");
+        assert!(holds(WS_VISIBLE | WS_POPUP | WS_THICKFRAME, WINDOW_EX_STYLE(0)), "it draws its frame itself");
+        assert!(!holds(WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0)), "nobody sees it");
+        assert!(!holds(WS_VISIBLE | WS_POPUP | WS_BORDER, WINDOW_EX_STYLE(0)), "a menu");
+        assert!(!holds(WS_VISIBLE | WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE), "a keyboard on the screen has a place of its own");
+        assert!(!holds(WS_VISIBLE | WS_OVERLAPPEDWINDOW, WS_EX_LAYERED | WS_EX_TRANSPARENT), "drawn over everything");
+    }
+    /// Not a test, but the game of the next one, which runs this as a program of its own. It is above everything as long as it has the
+    /// keyboard, and lets go of that a while after it has lost it.
+    #[test]
+    #[ignore = "started by the test with the game"]
+    fn a_game_without_a_border() {
+        static LATE: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn game(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            let go = |to| unsafe { SetWindowPos(h, Some(to), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            unsafe {
+                match m {
+                    WM_ACTIVATE if w.0 & 0xffff == WA_INACTIVE as usize => {
+                        SetTimer(Some(h), 1, LATE.load(Relaxed), None);
+                    }
+                    WM_ACTIVATE => {
+                        let _ = (KillTimer(Some(h), 1), go(HWND_TOPMOST));
+                    }
+                    WM_TIMER if w.0 == 1 => {
+                        let _ = (KillTimer(Some(h), 1), go(HWND_NOTOPMOST));
+                    }
+                    WM_APP => LATE.store(w.0 as u32, Relaxed),
+                    // The test is over, or has been for long.
+                    WM_CLOSE | WM_TIMER => PostQuitMessage(0),
+                    _ => return DefWindowProcW(h, m, w, l),
+                }
+                LRESULT(0)
+            }
+        }
+        let Ok(name) = std::env::var("SHEER_GAME") else { return };
+        unsafe {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(game), lpszClassName: w!("SheerGame"), ..Default::default() });
+            let (wide, high) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let w = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SheerGame"), &HSTRING::from(name), WS_POPUP, 0, 0, wide, high, None, None, None, None).unwrap();
+            SetTimer(Some(w), 2, 60_000, None);
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                DispatchMessageW(&m);
+            }
+        }
+    }
+    #[test]
+    fn the_chosen_window_comes_in_front_of_a_game() {
+        let pump = |ms: u64| unsafe {
+            let (end, mut m) = (Instant::now() + Duration::from_millis(ms), MSG::default());
+            loop {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                if Instant::now() >= end {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        };
+        let name = format!("game of {}", std::process::id());
+        let mut game = std::process::Command::new(std::env::current_exe().unwrap());
+        let game = game.args(["--exact", "wins::tests::a_game_without_a_border", "--ignored"]).env("SHEER_GAME", &name).stdout(std::process::Stdio::null());
+        let mut game = game.spawn().unwrap();
+        let title = HSTRING::from(name);
+        let found = (0..100).find_map(|_| {
+            pump(50);
+            unsafe { FindWindowW(w!("SheerGame"), &title) }.ok()
+        });
+        unsafe {
+            let (g, none) = (found.expect("the game has a window"), WINDOW_EX_STYLE(0));
+            let make = |ex| CreateWindowExW(ex, w!("STATIC"), w!("chosen"), WS_POPUP | WS_VISIBLE, 40, 40, 300, 200, None, None, None, None).unwrap();
+            // Ours takes the keyboard as soon as somebody wants to leave.
+            let (chosen, own) = (make(none), make(WS_EX_TOPMOST | WS_EX_TOOLWINDOW));
+            let on_top = |w: HWND| GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let (mut dice, mut done) = (77u32, 0);
+            for _ in 0..8 {
+                dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let (late, soon) = ((dice >> 16) % 200, (dice >> 8) % 90);
+                PostMessageW(Some(g), WM_APP, WPARAM(late as usize), LPARAM(0)).unwrap();
+                crate::util::foreground(g);
+                for _ in 0..50 {
+                    pump(10);
+                    if GetForegroundWindow() == g && on_top(g) {
+                        break;
+                    }
+                }
+                if GetForegroundWindow() != g || !on_top(g) {
+                    // Somebody works at this computer, or another test has windows.
+                    continue;
+                }
+                assert_eq!(hides(id(g)), Some(MonitorFromWindow(g, MONITOR_DEFAULTTONEAREST).0 as isize));
+                if dice >> 28 & 1 == 0 {
+                    crate::util::foreground(own);
+                    pump(soon as u64);
+                }
+                activate(id(chosen));
+                // Windows does that by itself.
+                SetWindowPos(chosen, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+                let (it, begin) = (Chosen::new(id(chosen)), Instant::now());
+                let mut wait = Some(60);
+                // Until it has let go, and once more after that.
+                while let Some(ms) = wait.filter(|_| begin.elapsed().as_millis() < 2 * late as u128 + 200) {
+                    pump(ms);
+                    wait = it.look();
+                }
+                pump(30);
+                if GetForegroundWindow() == chosen {
+                    assert!(!on_top(g), "it has let go after {late} ms");
+                    assert!(above(id(chosen), id(g)), "behind the game, which has let go after {late} ms");
+                    done += 1;
+                }
+            }
+            eprintln!("{done} of 8 without anybody else in between");
+            let _ = PostMessageW(Some(g), WM_CLOSE, WPARAM(0), LPARAM(0));
+            [chosen, own].into_iter().for_each(|w| DestroyWindow(w).unwrap());
+        }
+        let _ = game.wait();
     }
     #[test]
     fn a_window_shows_the_icon_it_was_given() {

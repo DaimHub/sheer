@@ -51,6 +51,9 @@ who sits where. `crates/platform/src/tiles.rs` asks windows how small they can b
 - Nobody gets less than 320 × 200. When there is no room for more, the rest lie on top of each other in the last place.
 - Only the window in front is watched while it moves, so all of this costs nothing while nothing happens.
 - With halves every window has its place in a tree. A window that leaves gives its place to the one it was cut from.
+- A window that is dragged takes the place nearest to where it is let go of, in every direction and on every screen
+  (`crates/core/src/aim.rs`). Over another one of the same screen the two change places. With halves, near the end of the other
+  one, it takes that half instead. On another screen it comes before or after somebody, whichever is nearer.
 - On the way to its place the window itself is moved, in small steps with every picture on the screen
   (`crates/platform/src/glide.rs`). A program that is slow to follow gets fewer of them, and one that hangs arrives at once.
 - The line around the window in front is that of Windows, as long as it is one pixel wide and nothing shines through. Any other
@@ -62,7 +65,10 @@ who sits where. `crates/platform/src/tiles.rs` asks windows how small they can b
 ## How it knows when
 
 `crates/core/src/quickadd/when.rs` finds the day, the time and the repetition in a sentence and leaves the rest as the
-title. What it looks for is in `crates/core/src/lang/ours/en.txt` and `fr.txt`, in the lines that begin with `@add_`.
+title. What it looks for is in `crates/core/src/lang/ours/`, in the lines that begin with `@add_`. English and French have all
+of them; elsewhere only a few are needed. How often something comes is understood in every language in the words in which the
+program says it (`every {} days` and so on): `build.rs` copies these texts to lines that begin with `@again`, so what the menu
+of a to-do shows can be typed as well.
 `crates/core/src/every.rs` counts the days of what comes again, `crates/core/src/store.rs` decides when a to-do speaks
 up, and `crates/shell/src/todos.rs` lets the island of the date say it.
 
@@ -243,7 +249,7 @@ volume of an app: `pill-volume-app` and `pill-volume-none`. For mails: `mail`, `
 `menu-mailboxes`, `settings-mail`, `settings-mail-new` and `settings-mail-refused`. For the phone: `phone`,
 `phone-note`, `phone-text`, `phone-group`, `phone-new`, `phone-wait`, `phone-late`, `phone-away`, `phone-none`, `phone-silent`,
 `phone-apple`, `bar-phone`,
-`bar-phone-quiet`, `pill-phone`, `pill-link`, `pill-missed`, `pill-call`, `pill-hushed`, `menu-phone`, `menu-phones`,
+`bar-phone-quiet`, `bar-phone-charges`, `pill-phone`, `pill-link`, `pill-missed`, `pill-call`, `pill-hushed`, `menu-phone`, `menu-phones`,
 `settings-phone`, `settings-phone-off`, `settings-phone-new`, `settings-phone-silent` and `settings-phone-pair`. For Discord: `discord`,
 `discord-muted`, `discord-many`, `discord-friends`, `discord-refused`, `discord-none`, `discord-away`, `discord-asks`,
 `discord-off`, `discord-mic`, `discord-ears`, `discord-window`, `discord-window-muted`, `discord-window-old`, `discord-window-lost`,

@@ -41,6 +41,7 @@ pub mod power;
 pub mod privacy;
 pub mod rim;
 pub mod seal;
+pub mod signin;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;

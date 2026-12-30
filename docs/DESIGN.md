@@ -102,10 +102,29 @@ Three things move on layers of their own, so that they never have to know about 
 - An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back. All islands set out from the pointer: the delay grows
   with the distance to it, and what is close starts smaller and is damped less, so it swings further. That is why the bar looks fullest where the
   pointer is. A carrier that is called back halfway turns around where it is. Before it leaves, the bar lifts a little, most where the pointer was. That is
-  only the speed it sets out with, so it is gone as soon as without.
+  only the speed it sets out with, so it is gone as soon as without. The island for what goes on, where the date is not in the bar, comes the same way
+  by itself. An island that is no longer wanted does not travel: it closes up where it is until nothing is left (`Surface::vanish`), on the spring on
+  which the others close the gap and towards the point where they meet, so it fits between them all the time. That point is its middle, or its outer
+  end in a row at an end of the screen. It closes up along the bar only: it stays as tall as it was, and what is on it stands still while the round
+  ends close over it. The bar does not take it along either when it comes or goes at the same moment.
 - An app icon is two visuals. The outer one glides along the bar and grows under the pointer, by an expression; the inner one is squashed by a click
   and hops.
-- The highlight of a button is squeezed, and a round light clipped to the button spreads from the click. It is thrown away afterwards.
+- The light on a button is squeezed by a click, and another one, round and clipped to the button, spreads from there. It is thrown away afterwards.
+
+What lights up under the pointer is one light for each part of a page (`compose/light.rs`). A view only says how round it is on a spot, and `Page::hover` is
+the one place that sends it anywhere, so no button can have a way of its own. It glides to a spot that lies beside the one it is on, whatever the two are
+like, and takes on its size and its corners on the way; `Rect::beside` knows what counts as beside. To anywhere else it does not travel: it goes out while
+another one comes up, also from a row to a button that lies on it. All of this runs on `motion.feedback()`, how much of it shows as well, so there is
+nothing about it that could jump, and nothing is painted for it. When a page gets another size or is built anew under the pointer, the light goes along
+(`Light::spread`, `Light::take_over`).
+
+White light is lost on white, and with the neutral accent much is white: a tile that is on, the button to choose, today. So a spot knows which light can be
+seen on it, `glow` or `dusk`. No view has to say it: the painter remembers the plain shapes that hide what lies behind them (`Painter::under`), and
+`Palette::glow_on` chooses. A click lights up in the same colour. From one light to the other it does not glide, one goes out while the other comes up.
+Tests walk about on every kind of page and refuse a jump, a spot that does something but has no light, and one on which the light cannot be seen.
+
+Whatever makes the whole of a glass smaller or larger does so around a point that is counted from its resting point (`Glass::hold`), so the point goes
+wherever the glass goes. Left out, it would be a corner of the screen, and the glass would fly there.
 
 To put a moving value somewhere *at once*, start an animation of a millisecond (`glass::put`). Stopping the old one and setting the value looks right
 and is wrong now and then: the compositor skips a value it believes to be there already, and does not know where an animation has left it.
@@ -132,6 +151,14 @@ against the old one, and only where they differ (`shapes/damage.rs`) the layer i
 picture at all. `--render same` paints views both ways and compares every point; run it after a change to `scene.rs`, `damage.rs` or `gfx.rs`. A new kind of `Draw` has to say how far
 it reaches (`marks`), or something of it is left behind. A layer keeps the largest room it ever had, as a new surface means painting everything.
 
+Where a view does not name a topic it depends on, it stays out of date until something else happens, and nobody notices while writing it. So a test
+(`a_view_hears_of_all_that_it_shows`) takes all that `--render` has a picture of, changes the state part by part, and fails if a picture would be another one and
+its view had not heard of it. A new field of `State` that is shown belongs into its list (`trades`).
+
+The same goes for places: a page is looked at for many reasons, and few of them have to do with where its icons are. An icon sets out only for another place than
+the one it was sent to (`Live::send`). A list that gets longer or shorter keeps the strips that are painted. What fades at its ends goes by its scroller, which the
+strips hang on: a list that goes takes them down itself (`Drop for Body`), or both would stay in memory. `--measure grow` shows whether something does.
+
 A panel that is closed is not thrown away. Its page goes on a shelf (`Surface::Pages`, at most 24 MB per screen, the oldest goes first) and is brought up to date when it is asked for
 again. Three seconds after the start, or after a change of the look, the pages of the panels on the bar are painted ahead (`Tick::Rehearse`), one at a time and only while nobody
 does anything. So a panel appears with the next picture of the screen. What a click means is worked out from the same pass, right after the picture is on its way.
@@ -142,6 +169,11 @@ Graphics and typefaces are made on threads of their own (`compose/early.rs`) whi
 Direct2D draws into composition surfaces. The device is WARP, Windows' software rasteriser: the pictures are small and
 rarely change, and on the computer this was written on the driver of a hardware device alone took the program from 31 to 110 MB. The blur, the springs and the blending are done by
 the compositor on the graphics card either way. The device can be lost at any time, so everything on it can be rebuilt.
+
+Not everything that is painted asks how that went, so each layer that fails says so in one place (`Gfx::failed`), and the app then paints everything again on another
+device. It gets one even if the old one is said to be well, a few times in a row: Direct2D can ask for another (`D2DERR_RECREATE_TARGET`) while the device has nothing to report.
+Right after a logon there may be nothing to paint with yet. A version that has run here before tries again for a minute (`patiently`). One that is here for the first time ends
+at once, so that the one before takes its place again.
 
 Icons are taken straight from the files they are in. The usual way, `IShellItemImageFactory`, leaves every icon it has touched in a list of the shell's, at
 256×256 and for as long as the process lives, which made 48 MB for some 230 apps.
@@ -196,6 +228,12 @@ has refused a key, until it takes one again. Not at every press: other programs 
 fails, Windows never hears that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only
 Win on its own and Alt+Tab are taken, everything else stays with Windows. A Store app in full screen, or a small one kept on top, gives way to nobody but Windows,
 so there Alt+Tab is left to it, too.
+
+Some games without a border are above everything as long as they have the keyboard, let go of that when they notice that they have lost it, and land in
+front of all ordinary windows with that. So our window takes the keyboard from whatever has the whole screen as soon as Alt+Tab goes down, not only when
+there is a list to see; the chosen window comes to the front before ours is gone (`App::go_to`), as the game would have the keyboard back in between; and
+for a second and a half it is looked after whether the game has come in front of it all the same (`wins::Chosen`). `wins::fullscreen` says how large a
+window is, `wins::hides` what it hides: one that is wholly see-through or cut to a small shape is no reason for the bar to go.
 
 While `keys::WATCH_WIN` is set, the hook tells when Win went down on its own and when that is over (`Key::Win`). Held for 350 ms, the apps on the
 main screen show their numbers (`shell/keys.rs`), and a hidden bar comes out. Who lets go soon after still gets Start. After 400 ms more, letting
@@ -453,7 +491,10 @@ pictures, rings, clock times, QR codes, the digits of a code, the keys of a play
 - The lying bar is mirrored like the taskbar of Windows: the first group begins at the right edge, the clock is at the left. The order that is kept is
   the same, so another language changes nothing in the settings, only the first group is called the right one there. `layout::mirrored` says so to the
   few places that think along the bar. An upright bar stays at the edge where the user has put it, and only what is in it is mirrored.
-- The arrow keys follow the text in a field, by its first letter, and the layout in a row. Win and an arrow, and going to the neighbour above or
+- Notes, letters and messages go by the first letter of each line, in every language; a line without letters goes on like the one before it. Such a line
+  begins at its own edge, with its box, its dot or the mark of what is quoted beside it (`Painter::beside`). A `Para` counts from the left edge, as its
+  letters are drawn, so whatever lies on them goes through `Painter::within`. The sheet of a note counts from there too, as the pointer does.
+- The arrow keys follow the text in a field or in a line of a note, by its first letter, and the layout in a row. Win and an arrow, and going to the neighbour above or
   beside, mean the side of the screen.
 - Digits are the ones of the region (`util::zero_digit`) as long as it speaks the language of the interface, or else those of the file (`@digits`). The
   painter puts them in when it draws, next to Arabic letters or alone, so everything behind it counts with `0` to `9`. What was typed or copied keeps
@@ -469,16 +510,22 @@ screen it touches, so between two screens each shows its part. The outline is wh
 letting go changes nothing: over the bar, over the place the preview came from, or on the same screen for a maximised window.
 
 `wins::landing` works that out from the window as it is now, and `wins::move_to` does it. An ordinary window keeps its size,
-corrected for the scale of the other screen, and its invisible edges do not count. A maximised one has to be restored first:
+corrected for the scale of the other screen, and its invisible edges do not count. Where windows share the screen it takes a
+place among them instead (`App::lands`), as one that is dragged by its title bar does. A maximised one has to be restored first:
 Windows keeps it on its screen otherwise. Everything is posted, never sent, so a program that hangs cannot take the bar with it.
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
 
 ## Windows that share a screen
 
-`core/tiles.rs` works out who gets which part of a screen, in three plans; `shell/tiles.rs` sees to it that everybody gets there, and `platform/glide.rs` moves them. They are really
+`core/tiles.rs` works out who gets which part of a screen, in five plans; `shell/tiles.rs` sees to it that everybody gets there, and `platform/glide.rs` moves them. They are really
 moved, in small steps, one per picture of the screen: a program that is slow to follow gets fewer of them, and one that hangs arrives at once. Windows of programs that run as administrator
 cannot be moved and stay out of it. Before a window is moved for the first time its place is remembered, and it goes back there when the screen is no longer shared.
+
+`core/aim.rs` says where a window goes that is let go of. Without it the others close up, so the places one sees while it is dragged are not those there will be.
+That is why each place it could have is worked out with the whole layout, as if it were there already, and the one that comes out nearest to the pointer counts. The outline
+is therefore exactly what it gets. Its title bar is at the upper edge of a window, so a pointer that has hardly left the window's own place may have carried it a long way:
+then the direction counts, and a fifth of its own size is enough.
 
 `core/desk.rs` keeps which windows are open and where, and works out the steps to bring them back after a restart. It opens programs and documents again; it does not know what was in them.
 
@@ -487,7 +534,8 @@ cannot be moved and stay out of it. Before a window is moved for the first time 
 - **Mail** is IMAP over TLS and nothing else (`core/imap.rs` reads, `platform/mail.rs` talks). It waits for the server to speak (`IDLE`), so nothing is asked in between. A server may tell of
   something new in the middle of any answer, and that is kept until the answer is over. The password is in the vault of Windows (`platform/vault.rs`), and is in no file and no message.
 - **The phone** has the app KDE Connect. The crate `phone` speaks its protocol, over the local network only, with a certificate of our own from the vault. Whoever is not paired hears nothing but our name,
-  and that only while the page in the settings is open.
+  and that only while the page in the settings is open. Its notifications can stand right next to those of Windows, so each of the two has a sign of its own: a bell for Windows,
+  a buzzing phone for the phone (`views/phone.rs`, `sign` and `badge`).
 - **Discord** is read by way of its window, as a screen reader does it (`platform/calls.rs`): the buttons for the microphone, for the sound and for leaving, and what the room is called. Whoever wants more can register
   an application of their own, and then `platform/discord.rs` talks to Discord itself. No key of the user's account is ever read.
 - **Claude Code** calls `sheer --claude-hook` when something happens. The lines for that are only written into its settings when the user presses *Connect*.
@@ -633,7 +681,8 @@ A week begins with the day the region of Windows says, unless another one is cho
 
 A stopwatch is a timer that counts up, and a break after focus is an ordinary timer. So both are in the same place. Each change is written down at once,
 so they also outlive an update and a restart. The sound at the end is the alarm of Windows, played once. Reminders go with the minute of the clock too,
-and one that was slept through is still told while its event has not begun. An event only gets a button to join when its text holds an `https` address
+and one that was slept through is still told while its event has not begun. Whatever shows a time sets `State::now`, so when the minute turned last is kept
+apart from it (`State::next_minute`). An event only gets a button to join when its text holds an `https` address
 of a service known for video calls (`core/ics.rs`): a calendar may come from a stranger.
 
 ## Meters
@@ -690,6 +739,7 @@ It can also come as a file. Whoever opens it while another version is running ge
 2. A running program cannot be overwritten, but it can be renamed. It becomes `sheer.old.exe`, and the new one `sheer.exe`.
 3. `sheer.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds. If it ends badly or has no
    windows by then, the names are changed back, the old version starts, and says what happened.
+   Whatever cannot be renamed, there is always a program under the name that Windows starts (`trade`).
 4. Once that is over the old one gets its number, `sheer-1.0.0.exe`, and stays there for whoever wants it back. Where a third version follows
    before that, it waits for the 20 seconds and does the same first.
 
@@ -697,6 +747,24 @@ So two things have to stay as they are, because other versions rely on them: the
 
 Until 1.0 the program had another name. `shell/heir.rs` is what lets whoever used it then go on where they were: the first start of Sheer
 asks the other to end, waits until the taskbar is back, and copies its settings, its data and its passwords.
+
+## Starting with Windows
+
+Windows has a list of programs that start with it, `Run` in the registry, which is also what the Task Manager shows and switches off. It gets to it when Explorer has come to rest,
+some ten seconds after signing in, and then takes one program after the other. Measured on a fast computer with a handful of them, Sheer came 22 seconds after the taskbar it
+replaces. The Task Scheduler starts its own in the same second as Explorer, and everybody may give it a task for when they sign in themselves (`platform/signin.rs`). So there is
+a task as well, `Sheer-` and the number of the account.
+
+A task is nothing to rely on. A company may forbid it, somebody may switch it off, and now and then Windows leaves one out. So the entry in the list decides
+(`install::schedule`): without it, or with it switched off, there is no task, and what the task has not started the list still does.
+
+1. The task runs `sheer.exe --signed-in`. That waits until the taskbar of Windows can be seen and answers, for a minute at most, starts Sheer and ends. Sheer does not run inside of the task,
+   or every program started from the bar would belong to it too.
+2. When Windows gets to the list it starts `sheer.exe "" listed`. If Sheer is there already it only hears of that (`Call::Listed`), and no settings open. Versions up to 1.2.0 take the empty word for
+   no option at all, so they start with that line too. If Sheer has been there since the user signed in and is gone (`desk::been_here`), somebody has ended it, and it stays away.
+3. That is also when the programs before it in the list have been started. The question about the last session waits for it, and whoever asks for the last session before gets what is
+   there already put in its place at once, and the rest when Windows is through (`Resume::hold`). Otherwise some would be started twice.
+4. Whatever is not there yet so early is asked for once more 15 seconds later (`Tick::Ready`): the network, the wallpaper, the list of apps.
 
 ## Files
 

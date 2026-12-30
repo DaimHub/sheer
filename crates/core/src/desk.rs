@@ -77,11 +77,14 @@ pub struct Kept {
     pub answered: bool,
 }
 impl Kept {
-    /// Call at the start. `logon`: when the user signed in, 0 if nobody knows. `true` when that was after what
-    /// has been noted.
-    pub fn begin(&mut self, logon: i64) -> bool {
+    /// Whether something has been noted since the user signed in. `logon`: when that was, 0 if nobody knows.
+    pub fn begun(&self, logon: i64) -> bool {
         // Two readings of the same moment may differ by a rounding.
-        if logon == 0 || (logon - self.logon).abs() < 3 {
+        logon != 0 && (logon - self.logon).abs() < 3
+    }
+    /// Call at the start. `true` when the user has signed in after what has been noted.
+    pub fn begin(&mut self, logon: i64) -> bool {
+        if logon == 0 || self.begun(logon) {
             return false;
         }
         let mut was = std::mem::take(&mut self.now);
@@ -145,11 +148,23 @@ pub fn carry(place: [i32; 4], was: [i32; 4], is: [i32; 4]) -> [i32; 4] {
     }
     out
 }
+/// A place on this screen for a window whose middle would be on another one.
+fn onto(place: [i32; 4], screen: [i32; 4]) -> [i32; 4] {
+    let middle = |i: usize| place[i] + place[i + 2] / 2 - screen[i];
+    if [0, 1].iter().all(|i| (0..screen[i + 2]).contains(&middle(*i))) {
+        return place;
+    }
+    let size = [0, 1].map(|i| place[i + 2].min(screen[i + 2]));
+    let at = [0, 1].map(|i| place[i].between(screen[i], screen[i] + screen[i + 2] - size[i]));
+    [at[0], at[1], size[0], size[1]]
+}
 /// Where a window belongs on the screens there are now: which one, and its place on the desktop.
 pub fn place(seat: &Seat, was: &[Screen], are: &[Screen]) -> Option<(usize, [i32; 4])> {
     let old = was.get(seat.screen)?;
+    // One that was maximised or minimised may go back to a place on another screen, and Windows would take it there.
+    let at = if seat.maximised || seat.minimised { onto(seat.place, old.area) } else { seat.place };
     let i = stand_in(old, are);
-    Some((i, carry(seat.place, old.area, are.get(i)?.area)))
+    Some((i, carry(at, old.area, are.get(i)?.area)))
 }
 
 /// The file name of a program without its extension, in small letters.
@@ -230,6 +245,10 @@ pub struct Open {
     pub app: String,
     pub title: String,
     pub place: [i32; 4],
+    /// Which of the screens it is on. Nothing when that is not to change now, because it covers all of it.
+    pub screen: Option<usize>,
+    /// Nobody can make it bigger or smaller.
+    pub fixed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,8 +267,20 @@ enum Stage {
     Started(u64),
     There {
         hwnd: isize,
+        /// When it came, or the screens became others.
         since: u64,
+        /// It may be no more than what its app shows while it loads. The window itself takes its place then.
+        picture: bool,
+        /// When it was told last where it belongs, and how often since it has settled.
+        told: u64,
+        again: u32,
         settled: bool,
+        /// It has been on its screen.
+        arrived: bool,
+        /// When it has moved since while the user held the key for that.
+        keyed: Option<u64>,
+        /// The user has moved it since, and there it stays.
+        by_hand: bool,
     },
     /// Nothing came. If it still does, the seat is free.
     Missing,
@@ -263,16 +294,20 @@ struct Wanted {
     stage: Stage,
 }
 
-/// Opens what was open. It touches nothing itself: it is told what time it is and which windows there are, and says
-/// what to do next. All times are in milliseconds.
+/// Opens what was open. It touches nothing itself: it is told what time it is and which windows and screens there are,
+/// and says what to do next. All times are in milliseconds.
 #[derive(Clone, Debug)]
 pub struct Resume {
     /// Front to back.
     wanted: Vec<Wanted>,
+    /// The screens they were on, and those there were at the last look.
+    was: Vec<Screen>,
+    are: Vec<Screen>,
     /// When each window was seen first.
     seen: HashMap<isize, u64>,
     began: Option<u64>,
     started: Option<u64>,
+    held: bool,
     over: bool,
 }
 
@@ -286,23 +321,30 @@ const PATIENCE: u64 = 4000;
 const GIVE_UP: u64 = 20_000;
 /// Many apps bring back all their windows by themselves. This is how long they may take for the next one.
 const MORE: u64 = 2500;
-/// What goes again so soon was a picture that an app shows while it loads.
-const SPLASH: u64 = 15_000;
+/// For so long an app may still be loading. A window that goes again was only a picture, and one that goes to another screen
+/// did so by itself.
+const LOADS: u64 = 15_000;
 /// Some apps move their window once more after they have shown it.
 const SETTLE: u64 = 900;
+/// On its way to another screen a window may stop more than once, and the next look at it may be a second away.
+const KEYED: u64 = 1500;
 /// When it is not clear which window this is, its title may still change.
 const NAME: u64 = 1200;
 /// Windows that come later than this were opened by the user.
 const LISTEN: u64 = 90_000;
 
 impl Resume {
-    /// `seats` front to back; `once` for apps that are not to be started a second time.
-    pub fn new(seats: Vec<(Seat, bool)>) -> Resume {
+    /// `seats` front to back, with `once` for apps that are not to be started a second time; `was` are the screens of then.
+    pub fn new(seats: Vec<(Seat, bool)>, was: Vec<Screen>) -> Resume {
         let wanted = seats.into_iter().map(|(seat, once)| Wanted { seat, once, stage: Stage::Waiting }).collect();
-        Resume { wanted, seen: HashMap::new(), began: None, started: None, over: false }
+        Resume { wanted, was, are: vec![], seen: HashMap::new(), began: None, started: None, held: false, over: false }
     }
     pub fn seat(&self, i: usize) -> &Seat {
         &self.wanted[i].seat
+    }
+    /// Where that is on the screens there are now.
+    pub fn place(&self, i: usize, are: &[Screen]) -> Option<(usize, [i32; 4])> {
+        place(self.seat(i), &self.was, are)
     }
     pub fn len(&self) -> usize {
         self.wanted.len()
@@ -310,9 +352,13 @@ impl Resume {
     pub fn is_empty(&self) -> bool {
         self.wanted.is_empty()
     }
+    /// The windows that have a seat, front to back.
+    pub fn windows(&self) -> Vec<isize> {
+        self.wanted.iter().filter_map(|w| if let Stage::There { hwnd, .. } = w.stage { Some(hwnd) } else { None }).collect()
+    }
     /// How many are back.
     pub fn back(&self) -> usize {
-        self.wanted.iter().filter(|w| matches!(w.stage, Stage::There { .. })).count()
+        self.windows().len()
     }
     /// Is it back? `None` while that is open.
     pub fn is_back(&self, i: usize) -> Option<bool> {
@@ -326,9 +372,40 @@ impl Resume {
     pub fn over(&self) -> bool {
         self.over
     }
-    /// Nor is anything put in its place any more.
+    /// Nor is anything put in its place any more. That all are back is not enough: it may be a picture that sits there, or
+    /// a window that still goes elsewhere.
     pub fn done(&self, now: u64) -> bool {
-        self.over && (self.back() == self.len() || self.began.is_some_and(|b| now - b > LISTEN))
+        let late = self.began.is_some_and(|b| now - b > LISTEN);
+        let rests = |w: &Wanted| match w.stage {
+            Stage::There { since, picture, .. } => now - since >= LOADS && (late || !picture),
+            _ => late,
+        };
+        self.over && self.wanted.iter().all(rests)
+    }
+    /// The user has taken hold of this window, so it stays wherever they leave it.
+    pub fn by_hand(&mut self, h: isize) {
+        for w in &mut self.wanted {
+            if let Stage::There { hwnd, settled, by_hand, .. } = &mut w.stage {
+                if *hwnd == h {
+                    (*settled, *by_hand) = (true, true);
+                }
+            }
+        }
+    }
+    /// This window moves while the user holds the key that windows are moved with. If it is on another screen soon, they have sent it there.
+    pub fn by_keys(&mut self, h: isize, now: u64) {
+        for w in &mut self.wanted {
+            if let Stage::There { hwnd, arrived: true, keyed, .. } = &mut w.stage {
+                if *hwnd == h {
+                    *keyed = Some(now);
+                }
+            }
+        }
+    }
+    /// Windows is still starting programs by itself, and may come to one of these. Until it has done with that what is there only finds
+    /// its place, and nothing is started that would be there twice then.
+    pub fn hold(&mut self, on: bool) {
+        self.held = on;
     }
     /// Start nothing more. What is on its way still finds its place.
     pub fn stop(&mut self) {
@@ -339,13 +416,24 @@ impl Resume {
         }
     }
 
-    pub fn step(&mut self, now: u64, open: &[Open]) -> Vec<Step> {
+    /// `are` are the screens there are now.
+    pub fn step(&mut self, now: u64, open: &[Open], are: &[Screen]) -> Vec<Step> {
         let began = *self.began.get_or_insert(now);
         let mut out = vec![];
+        let others = self.are != are;
+        if others {
+            self.are = are.to_vec();
+        }
         for w in &mut self.wanted {
-            if let Stage::There { hwnd, since, .. } = w.stage {
-                if now - since < SPLASH && !open.iter().any(|o| o.hwnd == hwnd) {
-                    w.stage = Stage::Started(now);
+            if let Stage::There { hwnd, since, picture, again, arrived, by_hand, .. } = &mut w.stage {
+                if !open.iter().any(|o| o.hwnd == *hwnd) {
+                    // What comes next has its seat, unless it was the user who closed it.
+                    if !*by_hand && (*picture || now - *since < LOADS) {
+                        w.stage = Stage::Started(now);
+                    }
+                } else if others {
+                    // The one it belongs on may have come only now.
+                    (*since, *again, *arrived) = (now, 0, false);
                 }
             }
         }
@@ -354,11 +442,23 @@ impl Resume {
             self.seen.entry(o.hwnd).or_insert(now);
         }
         self.seat_all(now, began, open, &mut out);
-        for (i, w) in self.wanted.iter_mut().enumerate() {
+        for i in 0..self.wanted.len() {
+            let home = self.place(i, are).map(|p| p.0);
+            let w = &mut self.wanted[i];
             match &mut w.stage {
-                Stage::There { hwnd, since, settled } if !*settled && now - *since >= SETTLE => {
-                    *settled = true;
-                    out.push(Step::Place(i, *hwnd));
+                Stage::There { hwnd, since, told, again, settled, arrived, keyed, by_hand, .. } => {
+                    let at = open.iter().find(|o| o.hwnd == *hwnd).and_then(|o| o.screen);
+                    let astray = at.zip(home).is_some_and(|(at, home)| at != home);
+                    *by_hand |= astray && keyed.is_some_and(|t| now - t < KEYED);
+                    *arrived |= at.is_some() && at == home;
+                    if *by_hand {
+                        *settled = true;
+                    } else if now - *told >= SETTLE << *again && (!*settled || astray && now - *since < LOADS) {
+                        // One that knows better is told less and less often.
+                        *again += u32::from(*settled);
+                        (*settled, *told) = (true, now);
+                        out.push(Step::Place(i, *hwnd));
+                    }
                 }
                 Stage::Started(at) if now - *at >= GIVE_UP => w.stage = Stage::Missing,
                 _ => {}
@@ -372,7 +472,7 @@ impl Resume {
         let settled = |w: &Wanted| matches!(w.stage, Stage::There { settled: true, .. } | Stage::Missing);
         if !self.over && self.wanted.iter().all(settled) {
             self.over = true;
-            out.push(Step::Stack(self.wanted.iter().filter_map(|w| if let Stage::There { hwnd, .. } = w.stage { Some(hwnd) } else { None }).collect()));
+            out.push(Step::Stack(self.windows()));
         }
         out
     }
@@ -386,7 +486,18 @@ impl Resume {
                 if self.wanted.iter().any(|w| matches!(w.stage, Stage::There { hwnd, .. } if hwnd == o.hwnd)) {
                     continue;
                 }
-                let free: Vec<(u32, usize)> = self.wanted.iter().enumerate().filter_map(|(i, w)| Some((fit(w, o)?, i))).collect();
+                let fits = |warm: bool| -> Vec<(u32, usize)> {
+                    let free = |w: &Wanted| match w.stage {
+                        Stage::There { picture, .. } => warm && picture,
+                        _ => !warm,
+                    };
+                    self.wanted.iter().enumerate().filter(|(_, w)| free(w)).filter_map(|(i, w)| Some((fit(w, o)?, i))).collect()
+                };
+                let mut free = fits(false);
+                if free.is_empty() && !o.fixed {
+                    // The picture was there first, but it only keeps the seat warm.
+                    free = fits(true);
+                }
                 // Among several of the same app the title decides, once there is one.
                 let clear = free.len() == 1 || self.seen[&o.hwnd] == began || now - self.seen[&o.hwnd] >= NAME;
                 let Some((score, i)) = free.into_iter().max_by_key(|f| f.0) else { continue };
@@ -395,7 +506,10 @@ impl Resume {
                 }
             }
             let Some((_, i, o)) = best else { return };
-            self.wanted[i].stage = Stage::There { hwnd: o.hwnd, since: now, settled: false };
+            let w = &mut self.wanted[i];
+            // One that is as big as the one it had will be that one.
+            let picture = o.fixed && (2..4).any(|i| (w.seat.place[i] - o.place[i]).abs() > 8);
+            w.stage = Stage::There { hwnd: o.hwnd, since: now, picture, told: now, again: 0, settled: false, arrived: false, keyed: None, by_hand: false };
             out.push(Step::Place(i, o.hwnd));
         }
     }
@@ -403,7 +517,7 @@ impl Resume {
     /// What to start now.
     fn next(&mut self, now: u64) -> Option<usize> {
         let busy = self.wanted.iter().filter(|w| matches!(w.stage, Stage::Started(at) if now - at < PATIENCE)).count();
-        if busy >= AT_ONCE || self.started.is_some_and(|t| now - t < GAP) {
+        if self.held || busy >= AT_ONCE || self.started.is_some_and(|t| now - t < GAP) {
             return None;
         }
         // From the back to the front, the way they lay on each other.
@@ -434,12 +548,9 @@ impl Resume {
 
 /// From here on there is no doubt that a window and a seat belong together.
 const SURE: u32 = 100;
-/// How well a window fits a free seat, `None` if not at all.
+/// How well a window fits a seat, `None` if not at all.
 fn fit(w: &Wanted, o: &Open) -> Option<u32> {
     let (same_app, started) = (w.seat.app.eq_ignore_ascii_case(&o.app), matches!(w.stage, Stage::Started(_)));
-    if matches!(w.stage, Stage::There { .. }) {
-        return None;
-    }
     let shows = !w.seat.open.is_empty() && {
         let name = w.seat.open.trim_end_matches('\\').rsplit('\\').next().unwrap_or_default().to_lowercase();
         let name = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
@@ -465,6 +576,10 @@ mod tests {
     fn seat(app: &str, title: &str, x: i32) -> Seat {
         Seat { app: app.into(), title: title.into(), place: [x, 0, 800, 600], ..Default::default() }
     }
+    /// The big one, and another one below it.
+    fn two() -> Vec<Screen> {
+        vec![screen("a", UHD, true), screen("b", [640, 2160, 2560, 720], false)]
+    }
     fn desk(at: i64, apps: &[&str]) -> Desk {
         Desk { at, screens: vec![screen("a", UHD, true)], seats: apps.iter().map(|a| seat(a, "", 0)).collect() }
     }
@@ -486,12 +601,12 @@ mod tests {
     #[test]
     fn a_new_session_offers_the_one_before() {
         let mut k = Kept::default();
-        assert!(k.begin(1000), "the first of all");
+        assert!(!k.begun(1000) && k.begin(1000) && k.begun(1000), "the first of all");
         assert_eq!(k.offer(), None);
         k.now = desk(9000, &["mail", "code"]);
         assert!(!k.begin(1001), "we were only started again");
         assert_eq!(k.now.seats.len(), 2);
-        assert!(!k.begin(0), "Windows does not say");
+        assert!(!k.begin(0) && !k.begun(0) && !Kept::default().begun(0), "Windows does not say");
         assert!(k.begin(100_000));
         assert_eq!(k.offer().map(|d| d.seats.len()), Some(2));
         assert!(k.now.seats.is_empty());
@@ -582,12 +697,23 @@ mod tests {
     }
     #[test]
     fn a_window_of_a_screen_that_is_gone_comes_to_the_one_that_is_left() {
-        let was = [screen("a", UHD, true), screen("b", [640, 2160, 2560, 720], false)];
+        let was = two();
         let s = Seat { screen: 1, place: [640, 2160, 1280, 720], ..Default::default() };
         assert_eq!(place(&s, &was, &was[..1]), Some((0, [0, 0, 1920, 2160])));
         assert_eq!(place(&s, &was, &was), Some((1, [640, 2160, 1280, 720])));
         assert_eq!(place(&s, &was, &[]), None);
         assert_eq!(place(&Seat { screen: 7, ..Default::default() }, &was, &was), None);
+    }
+    #[test]
+    fn what_fills_a_screen_comes_back_to_the_one_it_filled() {
+        let was = two();
+        // It was maximised there with its common place still on the screen above.
+        let s = Seat { screen: 1, place: [100, 100, 900, 800], ..Default::default() };
+        assert_eq!(place(&Seat { maximised: true, ..s.clone() }, &was, &was), Some((1, [640, 2160, 900, 720])));
+        assert_eq!(place(&Seat { minimised: true, ..s.clone() }, &was, &was), Some((1, [640, 2160, 900, 720])));
+        assert_eq!(place(&s, &was, &was), Some((1, s.place)), "nobody has to help a common one");
+        let there = Seat { maximised: true, place: [600, 2150, 2000, 700], ..s };
+        assert_eq!(place(&there, &was, &was), Some((1, there.place)), "most of it is there already");
     }
 
     #[test]
@@ -643,13 +769,22 @@ mod tests {
         assert_eq!(folder("Ce PC", &[]), None);
     }
 
-    /// A little Windows: apps that take their time to show a window.
+    /// What an app shows while it loads.
+    const LOADING: &str = "Loading";
+    /// A little Windows: apps that take their time to show a window, and always do so on the first screen.
     struct World {
         now: u64,
         r: Resume,
+        are: Vec<Screen>,
+        /// The user holds the key that windows are moved with.
+        keys: bool,
+        /// How often somebody looks.
+        looks: u64,
         open: Vec<Open>,
         /// What appears when: time, window.
         coming: Vec<(u64, Open)>,
+        /// When an app takes its window to which screen by itself.
+        wander: Vec<(u64, isize, usize)>,
         /// What an app does when it is started for the nth time: windows with their delay.
         apps: HashMap<&'static str, Vec<Vec<(u64, &'static str)>>>,
         starts: Vec<(u64, String)>,
@@ -659,7 +794,21 @@ mod tests {
     }
     impl World {
         fn new(seats: Vec<(Seat, bool)>) -> World {
-            World { now: 5000, r: Resume::new(seats), open: vec![], coming: vec![], apps: HashMap::new(), starts: vec![], placed: vec![], stack: None, hwnd: 100 }
+            World {
+                now: 5000,
+                r: Resume::new(seats, two()),
+                are: two(),
+                keys: false,
+                looks: 50,
+                open: vec![],
+                coming: vec![],
+                wander: vec![],
+                apps: HashMap::new(),
+                starts: vec![],
+                placed: vec![],
+                stack: None,
+                hwnd: 100,
+            }
         }
         fn app(mut self, name: &'static str, runs: &[&[(u64, &'static str)]]) -> World {
             self.apps.insert(name, runs.iter().map(|r| r.to_vec()).collect());
@@ -669,10 +818,24 @@ mod tests {
             self.show(app, title);
             self
         }
-        fn show(&mut self, app: &str, title: &str) -> isize {
+        fn window(&mut self, app: &str, title: &str) -> Open {
             self.hwnd += 1;
-            self.open.push(Open { hwnd: self.hwnd, app: app.into(), title: title.into(), place: [9, 9, 9, 9] });
+            Open { hwnd: self.hwnd, app: app.into(), title: title.into(), place: [9, 9, 9, 9], screen: Some(0), fixed: title == LOADING }
+        }
+        fn show(&mut self, app: &str, title: &str) -> isize {
+            let w = self.window(app, title);
+            self.open.push(w);
             self.hwnd
+        }
+        fn close(&mut self, title: &str) {
+            self.open.retain(|o| o.title != title);
+        }
+        fn at(&mut self, h: isize) -> &mut Open {
+            self.open.iter_mut().find(|o| o.hwnd == h).unwrap()
+        }
+        /// On which screen each window is.
+        fn on(&self) -> Vec<(&str, usize)> {
+            self.open.iter().map(|o| (o.title.as_str(), o.screen.unwrap())).collect()
         }
         fn run(&mut self, ms: u64) {
             let end = self.now + ms;
@@ -682,24 +845,43 @@ mod tests {
                 let (due, later) = std::mem::take(&mut self.coming).into_iter().partition(|c| c.0 <= now);
                 self.coming = later;
                 self.open.extend(Vec::<(u64, Open)>::into_iter(due).map(|c| c.1));
-                for s in self.r.step(self.now, &self.open) {
+                for (_, h, screen) in self.wander.extract_if(.., |m| m.0 <= now).collect::<Vec<_>>() {
+                    self.at(h).screen = Some(screen);
+                    self.moved(h);
+                }
+                if self.r.done(now) || !now.is_multiple_of(self.looks) {
+                    // Nobody asks any more, or not now.
+                    continue;
+                }
+                for s in self.r.step(self.now, &self.open, &self.are) {
                     match s {
                         Step::Start(i) => {
                             let app = self.r.seat(i).app.clone();
                             let nth = self.starts.iter().filter(|s| s.1 == app).count();
                             self.starts.push((self.now, app.clone()));
                             for (delay, title) in self.apps.get(app.as_str()).and_then(|r| r.get(nth)).cloned().unwrap_or_default() {
-                                self.hwnd += 1;
-                                self.coming.push((self.now + delay, Open { hwnd: self.hwnd, app: app.clone(), title: title.into(), place: [9, 9, 9, 9] }));
+                                let w = self.window(&app, title);
+                                self.coming.push((self.now + delay, w));
                             }
                         }
-                        Step::Place(i, h) => self.placed.push((i, h)),
+                        Step::Place(i, h) => {
+                            self.placed.push((i, h));
+                            let (screen, place) = self.r.place(i, &self.are).unwrap();
+                            (self.at(h).screen, self.at(h).place) = (Some(screen), place);
+                            self.moved(h);
+                        }
                         Step::Stack(v) => {
                             assert!(self.stack.is_none(), "only once");
                             self.stack = Some(v);
                         }
                     }
                 }
+            }
+        }
+        /// Windows says so whoever has moved it.
+        fn moved(&mut self, h: isize) {
+            if self.keys {
+                self.r.by_keys(h, self.now);
             }
         }
         fn title(&self, h: isize) -> &str {
@@ -728,11 +910,15 @@ mod tests {
         assert_eq!(w.starts.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["music", "mail", "code"]);
         assert!(w.starts.windows(2).all(|p| p[1].0 - p[0].0 >= GAP));
         assert_eq!(w.seated(), ["a", "b", "c"]);
-        assert!(w.r.over() && w.r.done(w.now) && w.r.back() == 3);
+        assert!(w.r.over() && w.r.back() == 3);
         assert_eq!(w.stack.clone().unwrap().iter().map(|h| w.title(*h)).collect::<Vec<_>>(), ["a", "b", "c"]);
         for i in 0..3 {
             assert_eq!(w.placed.iter().filter(|p| p.0 == i).count(), 2, "once more after it has settled");
         }
+        assert!(!w.r.done(w.now), "somebody may still be loading");
+        w.run(LOADS);
+        assert!(w.r.done(w.now));
+        assert_eq!(w.placed.len(), 6, "and all stay where they are");
     }
     #[test]
     fn what_is_open_already_only_moves() {
@@ -800,14 +986,135 @@ mod tests {
         assert!(w.placed.contains(&(1, a)) && w.placed.contains(&(0, b)));
     }
     #[test]
-    fn a_splash_screen_gives_its_seat_back() {
-        let mut w = World::new(vec![(seat("paint", "Picture", 0), false)]).app("paint", &[&[(300, "Loading"), (4000, "Picture")]]);
-        w.run(2000);
-        assert_eq!(w.seated(), ["Loading"]);
-        w.open.clear();
+    fn what_an_app_shows_while_it_loads_gives_its_seat_back() {
+        // With an update to fetch first that takes longer than any of the others.
+        for loads in [2000, 12_000, 40_000] {
+            let below = Seat { screen: 1, place: [700, 2200, 900, 600], ..seat("chat", "", 0) };
+            let mut w = World::new(vec![(below, false), (seat("mail", "", 0), false)]).app("chat", &[&[(300, LOADING), (loads + 700, "Friends")]]).app("mail", &[&[(100, "Inbox")]]);
+            w.run(loads);
+            assert_eq!((w.seated(), w.r.over()), (vec![LOADING.to_string(), "Inbox".into()], true));
+            w.close(LOADING);
+            w.run(5000);
+            assert_eq!(w.on(), [("Inbox", 0), ("Friends", 1)], "after {loads} ms");
+            assert_eq!(w.starts.len(), 2);
+            w.run(LISTEN);
+            assert!(w.r.done(w.now));
+        }
+    }
+    #[test]
+    fn the_window_itself_need_not_wait_until_the_picture_is_gone() {
+        let mut w = World::new(vec![(Seat { screen: 1, ..seat("chat", "", 0) }, false)]).opened("chat", LOADING);
+        w.run(1000);
+        w.show("chat", "Friends");
+        w.run(100);
+        assert_eq!((w.seated(), w.on()), (vec!["Friends".to_string()], vec![(LOADING, 1), ("Friends", 1)]));
+        w.show("chat", LOADING);
+        w.run(100);
+        assert_eq!(w.seated(), ["Friends"], "but nobody gives way to a picture");
+        // Something small that was there before is no picture, and stays the only one.
+        let mut w = World::new(vec![(Seat { place: [0, 0, 9, 9], ..seat("clock", "", 0) }, false)]).opened("clock", LOADING);
+        w.run(1000);
+        w.show("clock", "Alarms");
+        w.run(LOADS);
+        assert_eq!((w.seated(), w.r.done(w.now)), (vec![LOADING.to_string()], true));
+    }
+    #[test]
+    fn what_the_user_closes_is_not_waited_for() {
+        let mut w = World::new(vec![(seat("files", "Music", 0), false), (seat("gone", "", 0), false)]).app("files", &[&[(100, "Music")]]);
+        w.run(30_000);
+        w.close("Music");
+        w.run(1000);
+        let h = w.show("files", "Films");
         w.run(5000);
-        assert_eq!(w.seated(), ["Picture"]);
-        assert_eq!(w.starts.len(), 1);
+        assert!(w.placed.iter().all(|p| p.1 != h), "it is another one, and opens where it likes");
+    }
+    #[test]
+    fn a_window_that_goes_to_another_screen_by_itself_is_fetched_back() {
+        let below = || vec![(Seat { screen: 1, place: [700, 2200, 900, 600], ..seat("chat", "", 0) }, false)];
+        for at in [300, 1500, 4000, 14_000] {
+            let mut w = World::new(below()).opened("chat", "Friends");
+            w.wander = vec![(w.now + at, 101, 0)];
+            w.run(at + 2000);
+            assert_eq!(w.on(), [("Friends", 1)], "after {at} ms");
+        }
+        // One that knows better may stay in the end.
+        let mut w = World::new(below()).opened("chat", "Friends");
+        w.wander = (1..400).map(|i| (w.now + i * 100, 101, 0)).collect();
+        w.run(LISTEN);
+        assert!((3..8).contains(&w.placed.len()), "{:?}", w.placed);
+        assert_eq!(w.on(), [("Friends", 0)]);
+        // So may one that fills a screen, as long as it does.
+        let mut w = World::new(below()).opened("chat", "Friends");
+        w.run(2000);
+        w.at(101).screen = None;
+        w.run(LISTEN);
+        assert_eq!(w.placed.len(), 2);
+    }
+    #[test]
+    fn what_the_user_moves_stays_there() {
+        let mut both = vec![(seat("chat", "", 0), false), (seat("mail", "", 0), false)];
+        both.iter_mut().for_each(|s| s.0.screen = 1);
+        let mut w = World::new(both).opened("chat", "Friends").opened("mail", "Inbox");
+        w.keys = true;
+        w.run(400);
+        w.keys = false;
+        assert_eq!(w.on(), [("Friends", 1), ("Inbox", 1)], "whoever has asked for them by a key still holds it");
+        w.r.by_hand(101);
+        w.at(101).screen = Some(0);
+        w.run(1600);
+        (w.wander, w.keys) = (vec![(w.now, 102, 0)], true);
+        w.run(50);
+        w.keys = false;
+        w.run(LISTEN);
+        assert_eq!(w.on(), [("Friends", 0), ("Inbox", 0)]);
+        assert_eq!(w.placed.len(), 3, "and the one in their hand is not even told a second time");
+    }
+    /// The key is let go of at any time after the first step, nobody looks for a while, and the windows of others go to the same screen by
+    /// themselves meanwhile.
+    #[test]
+    fn what_is_sent_away_by_keys_is_told_from_what_goes_by_itself() {
+        let mut seed = 11u64;
+        let mut lot = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for round in 0..400 {
+            let seats = ["a", "b", "c"].map(|a| (Seat { screen: 1, place: [700, 2200, 900, 600], ..seat(a, a, 0) }, false));
+            let mut w = World::new(seats.into()).opened("a", "a").opened("b", "b").opened("c", "c");
+            w.looks = [50, 250, 1000][lot(3) as usize];
+            w.run(3000);
+            let (from, sent) = (w.now, lot(3) as isize);
+            let press = from + 50 * lot(160);
+            let mut home = [1; 3];
+            for i in 0..3 {
+                if i == sent {
+                    // It may be there at once, or stop on the way.
+                    (home[i as usize], w.wander) = (0, [w.wander, vec![(press + 1 + lot(449), 101 + i, 0)]].concat());
+                } else if lot(2) == 0 {
+                    w.wander.push((from + lot(8000), 101 + i, 0));
+                }
+            }
+            w.run(press - from);
+            w.r.by_keys(101 + sent, w.now);
+            w.run(LISTEN);
+            assert_eq!(w.on().iter().map(|o| o.1).collect::<Vec<_>>(), home, "round {round}, {} was sent", sent + 1);
+        }
+    }
+    #[test]
+    fn a_screen_that_comes_late_gets_its_windows() {
+        let mut w = World::new(vec![(Seat { screen: 1, place: [700, 2200, 900, 600], ..seat("chat", "", 0) }, false), (seat("gone", "", 0), false)]).opened("chat", "Friends");
+        w.are.truncate(1);
+        w.run(30_000);
+        assert_eq!((w.on(), w.placed.len()), (vec![("Friends", 0)], 2));
+        w.are = two();
+        w.run(200);
+        assert_eq!(w.on(), [("Friends", 1)]);
+        assert_eq!(w.at(101).place, [700, 2200, 900, 600]);
+        // The list of screens begins with the main one, and that may be another one now.
+        w.are.reverse();
+        w.at(101).screen = Some(0);
+        w.run(5000);
+        assert_eq!((w.on(), w.placed.len()), (vec![("Friends", 0)], 3));
     }
     #[test]
     fn nobody_waits_for_ever() {
@@ -819,6 +1126,7 @@ mod tests {
         w.show("gone", "here I am");
         w.run(200);
         assert_eq!(w.r.back(), 2);
+        w.run(LOADS);
         assert!(w.r.done(w.now));
     }
     #[test]
@@ -845,6 +1153,43 @@ mod tests {
         assert_eq!(w.starts.len(), 2);
         assert_eq!(w.seated(), ["Rapport - LibreOffice", "Lettre - Word"]);
     }
+    /// Whoever asks for the last session right after signing in asks while Windows is still starting programs, some of them the same, and
+    /// all of them on the first screen.
+    #[test]
+    fn what_windows_starts_by_itself_is_not_started_twice() {
+        const APPS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+        let mut seed = 7u64;
+        let mut lot = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for round in 0..200 {
+            let listed: Vec<&str> = APPS.into_iter().filter(|_| lot(2) == 0).collect();
+            let homes = APPS.map(|a| (a, lot(2) as usize));
+            let of = |(a, screen)| (Seat { screen, place: [700, [0, 2200][screen], 800, 600], ..seat(a, a, 0) }, false);
+            let mut w = World::new(homes.map(of).into());
+            for a in APPS {
+                w = w.app(a, &[&[(300, a)]]);
+            }
+            let done = 1000 + lot(20_000);
+            for a in &listed {
+                let (at, o) = (w.now + lot(done), w.window(a, a));
+                w.coming.push((at, o));
+            }
+            w.r.hold(true);
+            w.run(done);
+            assert!(w.starts.is_empty() && w.r.back() == listed.len() && !(w.r.over() && w.r.back() < APPS.len()), "round {round}: {listed:?}, {:?}", w.starts);
+            w.r.hold(false);
+            w.run(20_000);
+            let mut starts: Vec<&str> = w.starts.iter().map(|s| s.1.as_str()).chain(listed).collect();
+            starts.sort();
+            assert_eq!(starts, APPS, "round {round}: each once");
+            assert!(w.r.over() && w.r.back() == APPS.len());
+            let mut on = w.on();
+            on.sort();
+            assert_eq!(on, homes, "round {round}: each on the screen it was on");
+        }
+    }
     #[test]
     fn it_can_be_stopped() {
         let seats: Vec<_> = ["a", "b", "c", "d", "e"].into_iter().map(|a| (seat(a, "", 0), false)).collect();
@@ -854,6 +1199,6 @@ mod tests {
         w.run(GIVE_UP + 2000);
         assert_eq!(w.starts.len(), 1);
         assert_eq!((w.r.back(), w.r.over()), (1, true));
-        assert!(Resume::new(vec![]).is_empty());
+        assert!(Resume::new(vec![], vec![]).is_empty());
     }
 }

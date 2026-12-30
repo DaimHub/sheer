@@ -75,7 +75,8 @@ pub enum Msg {
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    /// What was asked for comes with it.
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, os::stats::Ask),
     Copied(Copied),
     /// What is written in a picture that was copied.
     Written(u64, String),
@@ -353,7 +354,7 @@ pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
+            link.send(Msg::Stats(now, list, ask));
         }
     });
     tx

@@ -43,6 +43,11 @@ pub fn ticked(t: Tick) {
     }
 }
 
+/// What was due since the last look, and how often.
+pub fn ticks_since() -> BTreeMap<String, u32> {
+    std::mem::take(&mut *TICKS.lock().unwrap())
+}
+
 fn ticks(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
@@ -97,6 +102,100 @@ mod own {
     }
 }
 
+/// Where the time goes. Again and again the main thread is stopped for a moment, and who has called whom is written to the file
+/// that `SHEER_SAMPLES` names, as places in the modules. `tools/measure/samples.py` puts the names of functions to them.
+#[cfg(all(feature = "samples", target_arch = "x86_64"))]
+mod samples {
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Diagnostics::Debug::*;
+    use windows::Win32::System::LibraryLoader::*;
+    use windows::Win32::System::Threading::*;
+
+    #[repr(align(16))]
+    struct Registers(CONTEXT);
+    const DEEP: usize = 96;
+    static TO: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+    /// Everything the calling thread does from now on.
+    pub fn begin() {
+        let Some(f) = std::env::var_os("SHEER_SAMPLES").and_then(|to| std::fs::File::create(to).ok()) else { return };
+        *TO.lock().unwrap() = Some(f);
+        let mut main = HANDLE::default();
+        unsafe { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut main, 0, false, DUPLICATE_SAME_ACCESS).unwrap() };
+        let main = main.0 as isize;
+        std::thread::spawn(move || {
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+            let mut names = HashMap::new();
+            loop {
+                std::thread::sleep(Duration::from_micros(500));
+                // Whoever stops another thread must not ask for memory: that one may have the lock.
+                let mut at = [0u64; DEEP];
+                let n = unsafe { stack(HANDLE(main as _), &mut at) };
+                let line: Vec<String> = at[..n].iter().map(|p| place(*p, &mut names)).collect();
+                let Some(f) = &mut *TO.lock().unwrap() else { return };
+                let _ = writeln!(f, "{}", line.join(" "));
+            }
+        });
+    }
+    pub fn end() {
+        TO.lock().unwrap().take();
+    }
+    unsafe fn stack(of: HANDLE, at: &mut [u64; DEEP]) -> usize {
+        unsafe {
+            let mut c = Registers(CONTEXT { ContextFlags: CONTEXT_FULL_AMD64, ..Default::default() });
+            if SuspendThread(of) == u32::MAX {
+                return 0;
+            }
+            let mut n = 0;
+            if GetThreadContext(of, &mut c.0).is_ok() {
+                while n < DEEP && c.0.Rip != 0 {
+                    at[n] = c.0.Rip;
+                    n += 1;
+                    let mut base = 0;
+                    let f = RtlLookupFunctionEntry(c.0.Rip, &mut base, None);
+                    if f.is_null() {
+                        // It calls nobody and has kept nothing: what is on top is the way back.
+                        if n > 1 {
+                            break;
+                        }
+                        (c.0.Rip, c.0.Rsp) = (*(c.0.Rsp as *const u64), c.0.Rsp + 8);
+                        continue;
+                    }
+                    let (mut data, mut frame) = (std::ptr::null_mut(), 0);
+                    RtlVirtualUnwind(RTL_VIRTUAL_UNWIND_HANDLER_TYPE(0), base, c.0.Rip, f, &mut c.0, &mut data, &mut frame, None);
+                }
+            }
+            ResumeThread(of);
+            n
+        }
+    }
+    /// The module and how far into it that is.
+    fn place(at: u64, names: &mut HashMap<isize, String>) -> String {
+        let mut m = HMODULE::default();
+        let how = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if unsafe { GetModuleHandleExW(how, PCWSTR(at as _), &mut m) }.is_err() {
+            return "?+0".into();
+        }
+        let name = names.entry(m.0 as isize).or_insert_with(|| {
+            let mut v = [0u16; 400];
+            let n = unsafe { GetModuleFileNameW(Some(m), &mut v) } as usize;
+            let whole = String::from_utf16_lossy(&v[..n]);
+            whole.rsplit('\\').next().unwrap_or("?").replace(' ', "_").to_lowercase()
+        });
+        format!("{name}+{:x}", at - m.0 as u64)
+    }
+}
+#[cfg(not(all(feature = "samples", target_arch = "x86_64")))]
+mod samples {
+    pub fn begin() {}
+    pub fn end() {}
+}
+
 /// What was found, line by line: what it is, how many times, the middle, the worst.
 struct Report(String);
 impl Report {
@@ -116,12 +215,20 @@ impl Report {
 }
 
 /// `start|floor|views|cold|rest|grow file [n]`: `n` is how often each of them is tried, or how many seconds nothing happens.
+/// After that `views` and `cold` take the name of the only panel that is wanted, or `bar`.
 pub fn run(args: &[String]) -> Result<()> {
     let (what, to) = (args.first().map_or("", |s| s.as_str()), args.get(1).cloned().unwrap_or("measure.txt".into()));
     let n = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(20);
+    if std::env::var_os("SHEER_HOME").is_none() {
+        // Some of it changes the settings, and they must not be those that somebody uses.
+        return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "SHEER_HOME has to name a folder to do this in"));
+    }
     ON.store(true, Relaxed);
     stamp("main");
+    samples::begin();
     let how = Run { trial: !args.iter().any(|a| a == "whole"), hands_off: true, ..Run::default() };
+    // It is measured beside the one in use, whose taskbar is not its to give back.
+    util::set_trial(how.trial);
     let early = crate::ui::early();
     crate::app::ready()?;
     match what {
@@ -157,7 +264,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let mut r = Report(String::new());
             fill(&mut a);
             ahead(&mut a);
-            changes(&mut a, &mut r, n);
+            changes(&mut a, &mut r, n, args.get(3).map(|s| s.as_str()));
             r.write(&to, false);
         }
         "rest" => {
@@ -169,7 +276,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // Cold: opened before anything could be painted ahead.
         "views" | "cold" => {
             let mut a = App::new(how, early)?;
-            views(&mut a, n, what == "views", &to);
+            views(&mut a, n, what == "views", &to, args.get(3).map(|s| s.as_str()));
         }
         "search" => {
             let mut a = App::new(how, early)?;
@@ -194,6 +301,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         _ => eprintln!("--measure start|floor|views|search|change|cold|rest|grow file [n], or storm file [n] [seed]"),
     }
+    samples::end();
     // Nothing of it is to be kept.
     util::end(0)
 }
@@ -278,6 +386,39 @@ fn grow(a: &mut App, runs: usize, to: &str) {
             calm(a, 260);
         });
     }
+    // What comes and goes on them, and all of it at once.
+    each(a, "a word is looked for", &mut |a| {
+        a.open(What::Start, None, None);
+        a.settle();
+        for c in "notes".chars() {
+            a.input(Ev::Char(c));
+            a.settle();
+            calm(a, 20);
+        }
+        a.shut(false);
+        a.settle();
+        calm(a, 260);
+    });
+    each(a, "all pages of the settings", &mut |a| {
+        for p in Page::ALL {
+            a.open(What::Settings(p), None, None);
+            a.settle();
+            calm(a, 20);
+        }
+        a.shut(false);
+        a.settle();
+        calm(a, 260);
+    });
+    each(a, "other colours", &mut |a| {
+        a.restyle();
+        a.settle();
+        calm(a, 60);
+    });
+    each(a, "other screens", &mut |a| {
+        a.start_over();
+        a.settle();
+        calm(a, 260);
+    });
     r.write(to, false);
 }
 
@@ -351,10 +492,11 @@ fn keys(a: &mut App, runs: usize, r: &mut Report) {
     r.line("search results", "ms", find);
 }
 
-fn views(a: &mut App, runs: usize, warm: bool, to: &str) {
+/// `only`: nothing but this one of them.
+fn views(a: &mut App, runs: usize, warm: bool, to: &str, only: Option<&str>) {
     let mut r = Report(String::new());
     fill(a);
-    let all = panels();
+    let all: Vec<_> = panels().into_iter().filter(|p| only.is_none_or(|o| o == p.0)).collect();
     r.line("views memory at first", "MB", vec![memory().0]);
     if warm {
         let each = ahead(a);
@@ -404,9 +546,11 @@ fn views(a: &mut App, runs: usize, warm: bool, to: &str) {
     }
     r.line("views memory after all were open", "MB", vec![memory().0]);
     r.line("views memory of our own", "MB", own::memory());
-    keys(a, runs, &mut r);
+    if only.is_none() {
+        keys(a, runs, &mut r);
+    }
     // The pointer goes along the bar.
-    let at = a.screens.first().and_then(|s| Some((s.input, s.input_bounds, s.scale, s.bar.first()?.1.rect, s.bar.last()?.1.rect)));
+    let at = a.screens.first().filter(|_| only.is_none()).and_then(|s| Some((s.input, s.input_bounds, s.scale, s.bar.first()?.1.rect, s.bar.last()?.1.rect)));
     if let Some((h, by, k, first, last)) = at {
         let mut v = vec![];
         for i in 0..runs * 10 {
@@ -464,7 +608,9 @@ fn views(a: &mut App, runs: usize, warm: bool, to: &str) {
         calm(a, 260);
     }
 
-    changes(a, &mut r, runs);
+    if only.is_none() {
+        changes(a, &mut r, runs, None);
+    }
     a.shut(false);
     a.settle();
     calm(a, 600);
@@ -474,10 +620,13 @@ fn views(a: &mut App, runs: usize, warm: bool, to: &str) {
     r.write(to, false);
 }
 /// How long it takes to show something new, and how much is painted for it. The switch is one that can be seen on that page.
-fn changes(a: &mut App, r: &mut Report, runs: usize) {
+fn changes(a: &mut App, r: &mut Report, runs: usize, only: Option<&str>) {
     // One minute passes, one switch turns, one letter comes: how much is painted for it.
     tally::count(true);
     let change = |a: &mut App, r: &mut Report, name: &str, f: &mut dyn FnMut(&mut App, usize)| {
+        if only.is_some_and(|o| o != name) {
+            return;
+        }
         let (mut v, mut px, mut same) = (vec![], vec![], vec![]);
         for i in 0..runs {
             tally::take();
@@ -497,6 +646,20 @@ fn changes(a: &mut App, r: &mut Report, runs: usize) {
     change(a, r, "a minute", &mut |a, _| {
         a.st.now += 60;
         a.dirty |= topic::CLOCK | topic::AGENDA;
+    });
+    change(a, r, "a second", &mut |a, _| {
+        a.st.now += 1;
+        a.dirty |= topic::SECOND;
+    });
+    // The numbers are other ones each time, so they are painted.
+    change(a, r, "the meters", &mut |a, i| {
+        let mut s = a.st.stats.clone();
+        (s.cpu, s.mem_used) = (0.03 + (i % 7) as f32 * 0.02, s.mem_total / 100 * (30 + i as u64 % 5));
+        (s.down, s.up) = (1e5 + i as f64 * 7e4, 3e4 + i as f64 * 2e4);
+        s.disks.iter_mut().for_each(|d| d.busy = (i % 9) as f32 * 0.1);
+        s.gpus.iter_mut().for_each(|g| g.load = (i % 8) as f32 * 0.1);
+        let ask = smooth_platform::stats::Ask { disks: true, disk_activity: true, gpu: true, ..Default::default() };
+        a.message(Msg::Stats(s, None, ask));
     });
     change(a, r, "another window", &mut |a, i| {
         a.st.active = [21, 41][i % 2];
@@ -523,7 +686,7 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 /// Whatever is on its way gets there.
-fn calm(a: &mut App, time: u64) {
+pub fn calm(a: &mut App, time: u64) {
     let until = Instant::now() + Duration::from_millis(time);
     while Instant::now() < until {
         pump(a);

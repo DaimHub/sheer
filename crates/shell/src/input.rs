@@ -4,7 +4,7 @@ use crate::app::{App, Tick};
 use crate::drop::{self, Does, Hint, Load};
 use crate::jobs::Msg;
 use crate::layout::GAP;
-use crate::overlay::{grows_from, in_the_middle, moves, panel_owner, Cargo, Panel, Side, Slot, Stem};
+use crate::overlay::{grows_from, in_the_middle, moves, panel_owner, Cargo, Lands, Panel, Side, Slot, Stem};
 use crate::state::*;
 use crate::surface::{DragIcon, Place, Poke, Pull};
 use crate::ui::{g, Role, Take};
@@ -450,7 +450,7 @@ impl App {
             s.hit(&self.st, x, y).is_some() || s.on_band(&self.st, x, y)
         };
         let back = c.home.contains(x as f32, y as f32) || self.screens.iter().any(glass);
-        c.to = if back { None } else { wins::landing(c.win, x, y) };
+        c.to = if back { None } else { self.lands(c.win, [x, y]) };
         self.shown.cargo = Some(c);
         if self.dirty == 0 {
             // Nothing else has changed, so there is no need to look at everything.
@@ -465,7 +465,12 @@ impl App {
     fn drop_window(&mut self) {
         self.dirty |= topic::VIEW;
         let Some((win, to)) = self.shown.cargo.take().and_then(|c| Some((c.win, c.to?))) else { return };
-        if wins::move_to(win, &to) {
+        let there = match to {
+            Lands::There(l) => wins::move_to(win, &l),
+            Lands::Among(monitor, goal) => self.tile_put(win, monitor, goal),
+        };
+        if there {
+            self.by_hand(win);
             if !self.run.hands_off {
                 wins::front(win);
             }
@@ -694,12 +699,8 @@ impl App {
                         self.show_desktop();
                     }
                 }
-                Some(Reach::Window(w)) => {
-                    self.close(false);
-                    if !self.run.hands_off {
-                        wins::activate(w);
-                    }
-                }
+                Some(Reach::Window(_)) if self.run.hands_off => self.close(false),
+                Some(Reach::Window(w)) => self.go_to(w),
                 None => {}
             }
             return;
@@ -1373,9 +1374,8 @@ impl App {
         // An app that is not in use comes forward with the window used last.
         let to = smooth_core::tasks::beside(&row, now, steps > 0).unwrap_or(all[0]);
         if to != now {
-            self.close(false);
+            self.go_to(to);
             self.flipped = Some((to, Instant::now()));
-            wins::activate(to);
         }
     }
     /// Where a slider stands, if the wheel may turn it.
@@ -2031,10 +2031,11 @@ impl App {
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
                 let to = self.st.switch.get(self.st.selected).copied();
-                self.end_switch(to.is_none());
                 if let Some(h) = to {
-                    wins::activate(h);
+                    // Before ours is gone, see `go_to`.
+                    self.forward(h);
                 }
+                self.end_switch(to.is_none());
             }
         }
     }
@@ -2086,6 +2087,7 @@ impl App {
         st.drafts.remove(&Field::Filter);
         // A quick press switches at once, without showing anything.
         self.after(Tick::Switcher, 90);
+        self.switch_took = !self.switch_all.is_empty() && self.free_from_game(self.switch_on);
     }
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
@@ -2101,13 +2103,17 @@ impl App {
     }
     fn end_switch(&mut self, back: bool) {
         if self.panel() == Some(&What::Switcher) {
-            self.close(back);
-        } else {
-            self.clear_switch();
+            return self.close(back);
+        }
+        let took = self.switch_took;
+        self.clear_switch();
+        if took {
+            self.let_keyboard_go(back);
         }
     }
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
+        self.switch_took = false;
         keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();
         self.st.pointed = None;
@@ -2525,7 +2531,7 @@ fn peek_change(current: Option<isize>, target: Option<isize>, inside: bool) -> P
     }
 }
 
-fn turned(k: VIRTUAL_KEY) -> VIRTUAL_KEY {
+pub fn turned(k: VIRTUAL_KEY) -> VIRTUAL_KEY {
     match k {
         VK_LEFT => VK_RIGHT,
         VK_RIGHT => VK_LEFT,

@@ -1,8 +1,8 @@
 //! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" → a title, a day and maybe a time. The words come from the files of the
 //! languages, see `Words`.
 use crate::date::Date;
-use crate::every::{self, Every, Round};
-use crate::i18n::{locales, plural, without_accents, words, Locale, Words};
+use crate::every::{self, Each, Every, Round, Unit};
+use crate::i18n::{locales, plural, without_accents, words, Again, Locale, Words};
 
 mod when;
 
@@ -399,7 +399,8 @@ fn apart(w: &'static Words, part: &str) -> String {
             let ends = ends.filter(|end| !w.particles.iter().any(|p| rest[..*end].ends_with(p)));
             ends.filter(|end| Time::read(&[w], &rest[..*end]).is_some_and(|t| t.sure && t.h < 24)).last()
         };
-        let Some(end) = day.or_else(date).or_else(time) else { break };
+        let one = |end: usize| (rest[..end].to_string(), end);
+        let Some((words, end)) = again(w, rest).or_else(|| day.or_else(date).or_else(time).map(one)) else { break };
         let goes_on = |t: &str| t.starts_with(|c: char| c.is_ascii_digit()) || half(t).is_some();
         let mut tail = &rest[end..];
         // `明日の15時` is one time, but `明日の会議の資料` is about the meeting.
@@ -410,11 +411,50 @@ fn apart(w: &'static Words, part: &str) -> String {
         if !w.particles.is_empty() && tail.len() + end == rest.len() && !tail.is_empty() && !goes_on(tail) {
             break;
         }
-        out += &rest[..end];
+        out += &words;
         out.push(' ');
         rest = tail;
     }
     out + rest
+}
+/// What the program itself says about something that comes again, where a text begins with it: its words with spaces between, and
+/// where it ends. `毎月5日` and `每周一、周四` are taken apart as well.
+fn again(w: &'static Words, text: &str) -> Option<(String, usize)> {
+    let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+    let day = |t: &str| w.days.iter().flatten().filter(|d| t.starts_with(**d)).map(|d| d.len()).max();
+    let fits = |a: &Again| {
+        let (mut words, mut rest) = (vec![], text);
+        let mut take = |t: &mut &str, n: usize| {
+            let (one, more) = t.split_at(n);
+            words.push(one.to_string());
+            *t = more;
+        };
+        for word in &a.before {
+            rest.starts_with(word.as_str()).then(|| take(&mut rest, word.len()))?;
+        }
+        if a.each == Each::Weekdays {
+            let n = day(rest)?;
+            take(&mut rest, n);
+            while let Some((more, n)) = rest.strip_prefix([',', '、']).and_then(|t| Some((t, day(t)?))) {
+                rest = more;
+                take(&mut rest, n);
+            }
+        } else if a.gap {
+            let n = Some(digits(rest)).filter(|n| (1..4).contains(n))?;
+            take(&mut rest, n);
+        }
+        for word in &a.behind {
+            rest.starts_with(word.as_str()).then(|| take(&mut rest, word.len()))?;
+        }
+        let n = digits(rest);
+        if a.each == Each::Units(Unit::Month) && (1..3).contains(&n) {
+            if let Some(end) = w.ordinals.iter().filter(|o| rest[n..].starts_with(**o)).map(|o| o.len()).max() {
+                take(&mut rest, n + end);
+            }
+        }
+        Some((words.join(" "), text.len() - rest.len()))
+    };
+    w.when.again.iter().filter_map(fits).max_by_key(|x| x.1)
 }
 
 /// A length and not a time: "2h de vélo". Without "à" in front "2h" is not in the middle of the night either.
@@ -449,15 +489,18 @@ fn read(say: Say, text: &str, now: i64, page: Date, clock: bool) -> Option<Entry
     let close: Vec<_> = say.iter().filter(|w| w.no_spaces).collect();
     if !close.is_empty() {
         let split = |p: &str| {
+            // The comma of a list stays where it is: `毎週月曜日, 木曜日`.
+            let end = p.trim_end_matches([',', ';', '、']).len();
+            let (p, comma) = p.split_at(end);
             // They share some words, but only Japanese has these letters, and particles.
             let kana = p.contains(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) && close.iter().any(|w| !w.particles.is_empty());
-            close.iter().filter(|w| !kana || !w.particles.is_empty()).map(|w| apart(w, p)).find(|t| t != p).unwrap_or(p.into())
+            let taken = close.iter().filter(|w| !kana || !w.particles.is_empty()).map(|w| apart(w, p)).find(|t| t != p).unwrap_or(p.into());
+            taken.trim_end().to_string() + comma
         };
         text = narrow(&text).split_whitespace().map(|p| split(p) + " ").collect();
     }
     let toks: Vec<&str> = text.split_whitespace().collect();
-    // The point of a large Turkish `İ` is a sign of its own when it is small.
-    let low: Vec<String> = toks.iter().map(|t| bare(&narrow(t)).to_lowercase().replace('\u{307}', "").replace('’', "'")).collect();
+    let low: Vec<String> = toks.iter().map(|t| plain(t)).collect();
     let mut day = None;
     let mut minutes = None;
     // It is said that this is in the morning.
@@ -654,9 +697,14 @@ fn pointed(word: &str, today: Date) -> Option<Date> {
         _ => None,
     }
 }
+/// A word as it is compared with others: in small letters, and without what stands behind it.
+pub(crate) fn plain(word: &str) -> String {
+    // The point of a large Turkish `İ` is a sign of its own when it is small.
+    bare(&narrow(word)).to_lowercase().replace('\u{307}', "").replace('’', "'")
+}
 /// A word without the signs around it: `tomorrow.`, `3pm!`, `@3pm`. The points of `p.m.` and of `3.` belong to them.
 fn bare(word: &str) -> &str {
-    let word = word.trim_matches([',', ';']);
+    let word = word.trim_matches([',', ';', '、']);
     let word = word.strip_prefix('@').filter(|w| w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(word);
     let end = word.trim_end_matches(['.', '!', '?']);
     if word.ends_with('.') && (end.contains('.') || end.bytes().all(|b| b.is_ascii_digit())) {
@@ -672,6 +720,7 @@ pub(crate) fn narrow(text: &str) -> String {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
         '\u{3000}' => ' ',
         '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => (b'0' + (c as u32 & 15) as u8) as char,
+        '\u{66a}' => '%',
         '\u{66b}' => '.',
         '،' => ',',
         '؛' => ';',
@@ -1246,7 +1295,7 @@ mod tests {
             ("de", "Im Mai 5 Tage Urlaub", "Im Mai 5 Tage Urlaub", "2026-12-24", None),
             ("vi", "Nghỉ 5 tháng 2 tuần", "Nghỉ 5 tháng 2 tuần", "2026-12-24", None),
             ("vi", "Mỗi ngày 5h tập thể dục", "Mỗi ngày tập thể dục", "2026-12-24", Some(300)),
-            ("pt", "Todo dia 8h academia", "Todo dia academia", "2026-12-24", Some(480)),
+            ("pt", "Todo dia 8h academia", "academia", "2026-12-24", Some(480)),
             ("it", "Visitare il Mar Morto", "Visitare il Mar Morto", "2026-12-24", None),
             ("ja", "2月30日に歯医者", "2月30日に歯医者", "2026-12-24", None),
             ("en", "Call May", "Call May", "2026-12-24", None),

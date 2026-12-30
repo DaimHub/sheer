@@ -9,6 +9,7 @@ use smooth_core::i18n::{capital, tr};
 use smooth_core::jumps;
 use smooth_core::mail::Place as Folder;
 use smooth_core::reading::{links, site};
+use smooth_core::release::Which;
 use smooth_core::removal::{self, Remove};
 use smooth_core::start::Tile;
 use smooth_core::stash::StashKind;
@@ -174,7 +175,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Sheer"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Sheer"), Act::Open(What::Update(Which::Newest))), None];
             }
             if st.other.is_some_and(|o| o.gone) {
                 v.extend([i(g::SCREEN, tr("Take the taskbar and the keys"), Act::TakePlace), None]);
@@ -370,14 +371,14 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let line = |unit: Option<Unit>| {
                 let every = unit.map(|u| Every::new(1, u, 0, t.day));
                 let on = round.is_none() && now.map(|e| (e.n, e.unit, e.days)) == every.map(|e| (e.n, e.unit, e.days));
-                let label = every.map_or(tr("Only once").to_string(), |e| capital(&super::todo::often(&e)));
+                let label = every.map_or(tr("Only once").to_string(), |e| capital(&e.said()));
                 (on, i(if on { g::CHECK } else { NONE }, &label, Act::Todo(OnTodo::Every(*n, unit))))
             };
             let mut lines: Vec<_> = all.into_iter().map(line).collect();
             let hourly = now.is_none() && round == Some(Round { n: 60, hours: None });
             lines.insert(1, (hourly, i(if hourly { g::CHECK } else { NONE }, &capital(tr("every hour")), Act::Todo(OnTodo::Hourly(*n)))));
             // What was written in words may be none of these.
-            let words = || [round.map(|r| super::todo::round(st, &r)), now.map(|e| super::todo::often(&e))].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let words = || [round.map(|r| super::todo::round(st, &r)), now.map(|e| e.said())].into_iter().flatten().collect::<Vec<_>>().join(", ");
             let own = (!lines.iter().any(|l| l.0)).then(|| i(g::CHECK, &capital(&words()), Act::None));
             own.into_iter().chain(lines.into_iter().map(|l| l.1)).collect()
         }
@@ -599,9 +600,9 @@ fn height(items: &[Option<Item>], row: f32) -> f32 {
 }
 /// Less where a long menu would not fit above the bar otherwise.
 fn row_height(ctx: Ctx, items: &[Option<Item>]) -> f32 {
-    let rows = items.iter().flatten().count().max(1);
-    let room = ctx.h - 90.0 - (items.len() - rows) as f32 * GAP;
-    (room / rows as f32).floor().clamp(20.0, ROW)
+    let gaps = items.iter().filter(|i| i.is_none()).count();
+    let room = ctx.h - 90.0 - gaps as f32 * GAP;
+    (room / (items.len() - gaps).max(1) as f32).floor().clamp(20.0, ROW)
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {

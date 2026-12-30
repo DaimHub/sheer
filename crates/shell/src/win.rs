@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -71,10 +72,16 @@ pub enum Ev {
     Display,
     /// A drive was plugged in or pulled out.
     Plugged,
+    /// The computer is about to go to sleep.
+    Sleeps,
     /// Woke up from sleep.
     Resumed,
+    /// Somebody has set the clock, or the time zone.
+    Time,
     /// The screen went on or off, or the session was locked or unlocked.
     Visible(bool),
+    /// The user has locked the screen, or is back. Comes before `Visible`.
+    Locked(bool),
     Power,
     /// Another power plan is in use.
     Plan,
@@ -104,6 +111,8 @@ pub enum Call {
     Quit = 2,
     /// Claude Code has said something, see `claude`.
     Claude = 3,
+    /// Windows has got as far as this program in its list of what it starts by itself, and found it running.
+    Listed = 4,
 }
 
 /// A turn of the wheel, or two fingers on a touchpad.
@@ -187,6 +196,21 @@ pub fn pump() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+}
+/// Nothing to do for so long, except to answer who asks. `false`: the program is to end.
+pub fn rest(time: Duration) -> bool {
+    let until = Instant::now() + time;
+    loop {
+        pump();
+        if QUEUE.with_borrow(|q| q.iter().any(|e| matches!(e, Ev::Ending | Ev::Call(Call::Quit)))) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        unsafe { MsgWaitForMultipleObjectsEx(None, left.as_millis() as u32 + 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     }
 }
 pub fn next() -> Option<Ev> {
@@ -356,11 +380,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // Another contrast theme, after the setting itself.
             WM_SYSCOLORCHANGE => push(Ev::Settings(0)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
+            WM_TIMECHANGE => push(Ev::Time),
             // Windows tells every window about a letter that comes or goes, and about much else.
             WM_DEVICECHANGE if matches!(w.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => push(Ev::Plugged),
             WM_POWERBROADCAST => match w.0 as u32 {
+                PBT_APMSUSPEND => push(Ev::Sleeps),
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
-                PBT_POWERSETTINGCHANGE => {
+                // Any program can send this, and there may be nothing behind it.
+                PBT_POWERSETTINGCHANGE if l.0 != 0 => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
                         push(Ev::Visible(s.Data[0] != 0));
@@ -376,15 +403,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 _ => push(Ev::Power),
             },
-            WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
-                _ => {}
-            },
+            WM_WTSSESSION_CHANGE => {
+                let locks = w.0 as u32 == WTS_SESSION_LOCK;
+                if locks || w.0 as u32 == WTS_SESSION_UNLOCK {
+                    push(Ev::Locked(locks));
+                    push(Ev::Visible(!locks));
+                }
+            }
             WM_QUERYENDSESSION => {
-                push(Ev::Ending);
+                if !gives_way(l) {
+                    push(Ev::Ending);
+                }
                 return LRESULT(1);
             }
+            WM_ENDSESSION if w.0 != 0 && gives_way(l) => push(Ev::Call(Call::Quit)),
             WM_ENDSESSION if w.0 != 0 => {
                 // Everybody ends now, so nobody loses anything by it.
                 smooth_platform::pointer::give_back();
@@ -402,7 +434,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call([Call::Quit, Call::Claude].into_iter().find(|c| w.0 == *c as usize).unwrap_or(Call::Show))),
+            _ if m == call && call != 0 => push(Ev::Call([Call::Quit, Call::Claude, Call::Listed].into_iter().find(|c| w.0 == *c as usize).unwrap_or(Call::Show))),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -457,6 +489,11 @@ fn answer(q: &mut MinRect) -> bool {
     icon.map(|i| q.rect = i.1).is_some()
 }
 
+/// Somebody needs a file that this program has open: an installer, or the Store with a new version of it. Only this program is asked to
+/// end then, and has half a minute for it. The session goes on, and Windows starts it again (`util::come_back`).
+fn gives_way(l: LPARAM) -> bool {
+    l.0 as u32 & ENDSESSION_CLOSEAPP != 0
+}
 /// The window that `listener` posts to.
 static HEARS: AtomicIsize = AtomicIsize::new(0);
 /// Windows asks where a window goes and waits for the answer, but not for long, and our own thread may be waiting for the next
@@ -807,6 +844,16 @@ mod tests {
         }
         IDS.set([0; 3]);
         aim(vec![]);
+    }
+    /// Any program can send us whatever it likes. The end of the session is left out: that one gives the taskbar back.
+    #[test]
+    fn a_message_with_nothing_behind_it_does_no_harm() {
+        for m in (0..WM_USER).filter(|m| *m != WM_ENDSESSION) {
+            for w in (0..0x20).chain(0x8000..0x8020) {
+                unsafe { proc(HWND::default(), m, WPARAM(w), LPARAM(0)) };
+            }
+        }
+        assert!(QUEUE.take().iter().any(|e| matches!(e, Ev::Power)), "what it can mean without that is still heard");
     }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {

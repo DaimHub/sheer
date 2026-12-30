@@ -1,7 +1,48 @@
 # Changes
 
-What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Sheer: what they will notice, in plain words.
+What is under a version here becomes the text of its release, and what the program shows before an update and after it. So it is
+written for those who use Sheer: what they will notice, in plain words, and what most of them will notice first.
+
+## 1.2.3
+
+### Faster
+
+- A switch, a choice or a slider in the settings shows at once. The whole page was painted again for each of them.
+- The bar has much less to do for what changes on it, such as the minute, the volume or an app that opens.
+- When you sign in to Windows, Sheer comes at once. It had to wait for every other program that starts with Windows, which could take half a minute. For this it adds a task to the Task Scheduler of Windows, as long as “Open Sheer when Windows starts” is on.
+
+### Fixed
+
+- When the music or a video is over, its island gets narrower until it is gone, without leaving its place, and the others close the gap. It used to fly up across the screen.
+- An island that you take off the bar goes the same way, and the settings close where they are after you have moved them.
+- The light under the pointer is the same everywhere: it comes up softly, glides from one button to the next and goes out softly. Between buttons of different widths it used to jump, most of all in the status bar. On what is white, like a tile that is switched on, it could hardly be seen, so there it is dark now.
+- With Sheer in Arabic or Persian, messages from the phone stood outside of their bubbles, and in notes and mails the caret, the links and the boxes to tick were in the wrong place.
+- Notes, mails and messages in Arabic, Persian or Hebrew begin at the right, in every language of Sheer, and the arrow keys go where they point. Each line goes by its first letter.
+- Notifications of the phone and of Windows had the same bell. That stands for Windows now, and the sign of the phone is a buzzing phone while there is something to read on it. What comes from there also has a small phone in the corner of its picture.
+- After a quick Alt+Tab out of a game without a border, the window you chose is in front. It could stay behind the game.
+- Reminders of events come with a clock that shows seconds, too. If several events begin at the same time you hear of all of them, and of those that come again, every time.
+- When Windows has only just started and there is nothing to paint with yet, Sheer tries again for a minute. It used to end for good.
+- When Windows takes the graphics away for a moment, after a new driver or a crash, all islands come back. Some could stay empty.
+- The numbers for memory, processor, disks and network on the bar could stand still for up to a minute.
+- The clock changes together with the minute. It could be up to a second late.
+- Many things were out of date for as long as you looked at them, such as the language of the keyboard in the status bar, or the drives and spaces in the settings.
+- When you pick up where you left off after a restart, every app goes to the screen it was on and stays there. While windows are arranged, one that Windows had already started went back to the screen it had opened on, and so did some that show a small picture first or take long to load.
+- When the screens go to sleep and wake up again, every window is where it was. Many a screen is gone for Windows while it sleeps, so everything was moved to the one that was left, and while windows are arranged it stayed there. The same goes for a screen that you unplug and plug in again. What you move yourself in the meantime stays where you put it.
+- While windows are arranged, one that you move with the mouse takes the place nearest to where you let go of it: left or right, above or below, and on the other screen too. It often ended up on the left, and at the edge of the screen it just went back. An outline shows the place beforehand. The picture of a window that you drag out of the bar goes by the same rule.
+- A window as large as the screen that nobody can see does not hide the bar any more.
+- With a picture of your own for Start, or another size of the icons, the icons turn and grow around their own middle again.
+- What is found while you type, and every other list, gives its memory back once it has gone. It could stay there until Sheer ended.
+- A click on “Sheer is now …” after an update shows what is new in the version you have, at once and also without the internet. It used to show the newest version on GitHub, whichever that was.
+- An update that Windows or a virus scanner gets in the way of always leaves a Sheer that starts.
+- When an installer needs Sheer out of the way for a moment, it leaves at once, gives the taskbar back, and Windows starts it again afterwards. It used to stay in the way, and then to be gone.
+- A second copy that is only tried out with `sheer --try` no longer brings the Windows taskbar back when it ends, on top of the one you use.
+
+### Languages
+
+- All 40 languages are complete. In 24 of them everything that only Sheer has was still in English: the status bar, mails, the phone, notes, to-dos, Discord and most of the settings.
+- The examples in the search and in the to-dos can be typed as they stand there, in every language: “15% of 80”, “5 mi in km”, “rent on the 5th”.
+- How often a to-do comes back is understood in every language too: “every 2 weeks”, “on working days”, “every month on the 5th”. That was only so in English and French.
+- “Every 3 days” has the right form of the word where a language has several, as Polish, Russian and Arabic do.
 
 ## 1.2.0
 

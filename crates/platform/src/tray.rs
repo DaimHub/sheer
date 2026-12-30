@@ -661,7 +661,8 @@ fn call(owners: Vec<isize>) {
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_COPYDATA => {
+            // Any program can send this, and there may be nothing behind it.
+            WM_COPYDATA if l.0 != 0 => {
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
@@ -999,6 +1000,15 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Any program can send us whatever it likes.
+    #[test]
+    fn a_message_with_nothing_behind_it_does_no_harm() {
+        for m in (0..WM_USER).filter(|m| ![WM_TIMER, WM_CLOSE, WM_DESTROY].contains(m)) {
+            for w in 0..4 {
+                assert_eq!(unsafe { proc(HWND::default(), m, WPARAM(w), LPARAM(0)) }.0, 0);
+            }
+        }
+    }
     fn wire(what: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut b = vec![0u8; 8 + 956];
         let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());

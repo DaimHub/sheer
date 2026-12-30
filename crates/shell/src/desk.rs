@@ -8,9 +8,10 @@ use crate::views::{desk as view, topic};
 use smooth_core::desk::{self, Browser, Desk, Open, Resume, Seat, Space, Step};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::pile::times;
 use smooth_core::store;
 use smooth_core::tasks::EXPLORER;
-use smooth_platform::{desk as os, util, wins};
+use smooth_platform::{desk as os, keys, tiles, util, wins};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -31,12 +32,44 @@ pub struct Notes {
     written: Option<Instant>,
 }
 
+/// Windows that are being laid on each other.
+pub struct Pile {
+    /// Front to back.
+    order: Vec<isize>,
+    /// Who had the keyboard, and who gets it. Any other is one that the user has chosen since.
+    fronts: [isize; 2],
+    times: u32,
+}
+
 /// Finding out what windows show takes files and other programs, so not more often than this.
 const ASK: Duration = Duration::from_secs(20);
 /// Titles change all the time. They are written this often when nothing else changes.
 const TITLES: Duration = Duration::from_secs(300);
 /// While windows come back the list is looked at this often, in milliseconds.
 const STEP: u64 = 200;
+/// After this programs have laid their windows where they were told, in milliseconds, or after a few times as long if they are busy.
+const LAID: u64 = 100;
+const BUSY: u32 = 4;
+
+/// A session is new for so long, in seconds.
+const NEW: i64 = 60;
+/// How long to wait before asking about the last session, in milliseconds, so that the programs that start by themselves come first.
+/// `age`: how long ago the user signed in, in seconds. `called`: Windows starts this program too, and has not come to it yet. Then it
+/// says so when it does, and this is only for when it never gets there.
+fn patience(called: bool, age: i64) -> u64 {
+    const REST: i64 = 6;
+    const LAST: i64 = 90;
+    if called {
+        (LAST - age.max(0)).max(REST) as u64 * 1000
+    } else {
+        REST as u64 * 1000
+    }
+}
+
+/// Whether this program has been here since the user signed in.
+pub fn been_here() -> bool {
+    store::load::<desk::Kept>(&file(crate::app::DESK)).begun(os::logon())
+}
 
 impl App {
     /// Call when everything else is there.
@@ -45,13 +78,24 @@ impl App {
         d.kept = store::load(&file(crate::app::DESK));
         d.spaces = store::load(&file(crate::app::SPACES));
         d.spaces.sort_by_key(|s| s.slot);
-        if d.kept.begin(os::logon()) {
+        let logon = os::logon();
+        // Unknown is long ago.
+        let age = util::now() - logon;
+        if d.kept.begin(logon) {
             self.unsaved.desk = true;
             self.after(Tick::Save, 1000);
-            // Let the programs that start by themselves come first.
-            self.after(Tick::Offer, 6000);
+            self.after(Tick::Offer, patience(self.st.autostart && !self.run.listed, age));
         }
         self.after(Tick::Desk, 3000);
+        if age < NEW {
+            self.after(Tick::Ready, 15_000);
+        }
+    }
+    /// Windows has come to this program in its list, so it is done with those before it.
+    pub fn listed(&mut self) {
+        if self.waiting(Tick::Offer) {
+            self.later(Tick::Offer, patience(false, 0));
+        }
     }
     /// The program behind an app.
     fn program(&self, id: &str) -> String {
@@ -73,7 +117,8 @@ impl App {
         let ending = os::ending() || self.notes.ending.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
         let coming = self.st.desks.run.as_ref().is_some_and(|r| !r.resume.over());
         let seen = matches!(self.st.desks.shelf, Shelf::New(_)) && self.panel() == Some(&What::Desk);
-        let keep = self.st.cfg.desk.remember && !ending && !coming;
+        // Whoever is not at home only waits for that.
+        let keep = self.st.cfg.desk.remember && !ending && !coming && !self.going_home();
         if !keep && !seen {
             return;
         }
@@ -293,7 +338,7 @@ impl App {
         }
         let seats = of.iter().map(|i| (desk.seats[*i].clone(), desk::browser(&self.program(&desk.seats[*i].app)).is_some())).collect();
         let shelf = d.shelf;
-        self.st.desks.run = Some(Run { resume: Resume::new(seats), desk, shelf, of, since: Instant::now(), stopped: false });
+        self.st.desks.run = Some(Run { resume: Resume::new(seats, desk.screens), shelf, of, since: Instant::now(), stopped: false });
         if shelf == Shelf::Past(0) {
             self.settled();
         }
@@ -308,29 +353,48 @@ impl App {
             return;
         }
         self.windows();
-        let open: Vec<Open> = (self.st.wins.iter())
-            .map(|w| Open { hwnd: w.hwnd, app: self.st.owner.get(&w.hwnd).cloned().unwrap_or_default(), title: w.title.clone(), place: os::place(w.hwnd).map_or([0; 4], |p| p.at) })
+        let all = util::monitors();
+        let mut open: Vec<Open> = (self.st.wins.iter())
+            .map(|w| {
+                let place = os::place(w.hwnd);
+                // A game or a film is not to be taken off its screen.
+                let screen = place.filter(|_| wins::fullscreen(w.hwnd).is_none()).and_then(|p| all.iter().position(|m| m.id == p.monitor));
+                let app = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                Open { hwnd: w.hwnd, app, title: w.title.clone(), place: place.map_or([0; 4], |p| p.at), screen, fixed: !tiles::bends(w.hwnd) }
+            })
             .collect();
+        // Whoever has not waited to be asked.
+        let early = self.waiting(Tick::Offer);
         let Some(r) = &mut self.st.desks.run else { return };
+        r.resume.hold(early);
+        // The user may only have gone to another virtual desktop.
+        let away: Vec<isize> = r.resume.windows().into_iter().filter(|h| !open.iter().any(|o| o.hwnd == *h) && os::elsewhere(*h)).collect();
+        open.extend(away.into_iter().map(|hwnd| Open { hwnd, ..Default::default() }));
         let now = r.since.elapsed().as_millis() as u64;
-        let was = r.resume.back();
-        let steps = r.resume.step(now, &open);
+        let (was, late) = (r.resume.back(), r.resume.over());
+        if keys::win_down() {
+            // Word of what has just moved may still be on its way.
+            r.resume.by_keys(wins::foreground(), now);
+        }
+        let steps = r.resume.step(now, &open, &os::screens(&all));
         if r.resume.back() != was {
             self.dirty |= topic::DESK | topic::LIVE;
         }
         for s in steps {
             match s {
                 Step::Start(i) => self.start_seat(i),
-                Step::Place(i, h) => self.place_seat(i, h),
-                Step::Stack(v) => {
-                    os::stack(&v);
-                    let front = wins::foreground();
-                    if let Some(first) = v.first().filter(|_| v.contains(&front)) {
-                        wins::activate(*first);
+                Step::Place(i, h) => {
+                    self.place_seat(i, h, late);
+                    if late {
+                        // The others on its screen make room for it.
+                        self.after(Tick::Tiles, 300);
                     }
+                }
+                Step::Stack(v) => {
+                    let front = if v.contains(&wins::foreground()) { v[0] } else { 0 };
                     self.reopened();
-                    // On a screen that is shared they only pass by the places they had.
-                    self.after(Tick::Tiles, 500);
+                    self.tiles_anew(&v);
+                    self.stack(v, front);
                 }
             }
         }
@@ -339,7 +403,7 @@ impl App {
             self.st.desks.run = None;
             self.after(Tick::Desk, 2000);
         } else {
-            self.after(Tick::Reopen, if r.resume.over() { 1000 } else { STEP });
+            self.later(Tick::Reopen, if r.resume.over() { 1000 } else { STEP });
         }
     }
     fn start_seat(&mut self, i: usize) {
@@ -348,12 +412,59 @@ impl App {
         self.starts(&s.app);
         util::thread("reopen", move || jobs::reopen(&s, pages));
     }
-    fn place_seat(&mut self, i: usize, h: isize) {
+    fn place_seat(&mut self, i: usize, h: isize, late: bool) {
         let Some(r) = &self.st.desks.run else { return };
         let s = r.resume.seat(i);
         let all = util::monitors();
-        let Some((n, at)) = desk::place(s, &r.desk.screens, &os::screens(&all)) else { return };
-        os::put(h, &os::Place { monitor: all[n].id, at, maximised: s.maximised, minimised: s.minimised });
+        let Some((n, at)) = r.resume.place(i, &os::screens(&all)) else { return };
+        let to = os::Place { monitor: all[n].id, at, maximised: s.maximised, minimised: s.minimised };
+        if late && !s.minimised && self.arranges(h, to.monitor) {
+            // The others on that screen have made room for it, so what it had to itself does not count any more.
+            return;
+        }
+        self.tile_taken(h, to.monitor);
+        os::put(h, &to);
+    }
+    /// Lay these windows on each other, front to back, and give this one the keyboard if it is one of them.
+    pub fn stack(&mut self, order: Vec<isize>, front: isize) {
+        let was = wins::foreground();
+        os::stack(&order);
+        if was != front && order.contains(&front) {
+            wins::activate(front);
+        }
+        self.pile = Some(Pile { order, fronts: [was, front], times: 1 });
+        self.later(Tick::Pile, LAID);
+    }
+    /// See whether they lie like that.
+    pub fn stack_again(&mut self) {
+        let Some(mut p) = self.pile.take() else { return };
+        if p.times < times(&p.order) && p.fronts.contains(&wins::foreground()) && !os::stack(&p.order) {
+            p.times += 1;
+            self.later(Tick::Pile, LAID * p.times.min(BUSY) as u64);
+            self.pile = Some(p);
+        }
+    }
+    /// The user takes hold of this window. Whoever brings back what was open lets go of it.
+    pub fn grabbed(&mut self, h: isize) {
+        if let Some(r) = &mut self.st.desks.run {
+            r.resume.by_hand(h);
+        }
+        self.home_grabbed(h);
+    }
+    /// They have moved it.
+    pub fn by_hand(&mut self, h: isize) {
+        if let Some(r) = &mut self.st.desks.run {
+            r.resume.by_hand(h);
+        }
+        self.home_by_hand(h);
+    }
+    /// The same with the keys of Windows, which only takes hold of it if it goes to another screen.
+    pub fn by_keys(&mut self, h: isize) {
+        self.home_by_keys(h);
+        if let Some(r) = &mut self.st.desks.run {
+            r.resume.by_keys(h, r.since.elapsed().as_millis() as u64);
+            self.after(Tick::Reopen, 0);
+        }
     }
     /// Say how it went.
     fn reopened(&mut self) {
@@ -376,5 +487,18 @@ fn d_name(typed: &str, slot: u8) -> String {
         tr("Space {}").replace("{}", &slot.to_string())
     } else {
         typed.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nobody_is_asked_before_the_others_are_there_nor_much_later() {
+        for age in -5..200 {
+            assert_eq!(patience(false, age), 6000, "as soon as Windows has come this far");
+            let ms = patience(true, age) as i64;
+            assert!(ms >= 6000 && (ms == 6000 || age.max(0) * 1000 + ms == 90_000), "{age} s after signing in: {ms} ms");
+        }
     }
 }

@@ -34,6 +34,7 @@ impl App {
         }
         let (cfg, post) = (&self.st.cfg.discord, self.link.post(move |e| Msg::Discord(turn, e)));
         self.to.discord = match cfg.app.as_str() {
+            _ if self.run.tame => None,
             "" if cfg.window && self.st.in_use.discord() => calls::start(fresh, post),
             "" => None,
             app => start(app.into(), post),

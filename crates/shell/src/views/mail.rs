@@ -4,6 +4,7 @@ use crate::mails::service;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::{Para, Shared};
+use smooth_compose::reading::begins_rtl;
 use smooth_core::date::{minutes, Date};
 use smooth_core::i18n::{capital, long_date, plural, tr};
 use smooth_core::mail::{domain, Letter, Part, Place as Folder};
@@ -313,6 +314,7 @@ const CHIP: f32 = 34.0;
 struct Piece<'a> {
     line: &'a Line,
     para: Rc<Para>,
+    /// How far in, from the edge where one begins to read it.
     x: f32,
     y: f32,
 }
@@ -333,7 +335,9 @@ fn text(o: &Reading) -> Option<&Text> {
 /// All of the letter in an area of this width. What has been laid out before costs nothing again.
 fn sheet<'a>(sh: &Shared, st: &State, o: &'a Reading, w: f32) -> Sheet<'a> {
     let room = w - 2.0 * EDGE;
-    let title = sh.para(subject(&o.letter), 19.0, 600, room);
+    // The first letter of a line says how it is read. One without any goes on like the one before it.
+    let mut rtl = begins_rtl(subject(&o.letter)).unwrap_or(st.rtl);
+    let title = sh.para(subject(&o.letter), 19.0, 600, room, rtl);
     let mut y = 8.0 + title.as_ref().map_or(0.0, |t| t.h) + 3.0;
     let local = smooth_platform::util::to_local(o.letter.at);
     let day = Date::of(local);
@@ -361,7 +365,8 @@ fn sheet<'a>(sh: &Shared, st: &State, o: &'a Reading, w: f32) -> Sheet<'a> {
             }
             let x = EDGE + line.quoted.min(5) as f32 * QUOTE;
             let (size, weight) = if line.head { (16.0, 600) } else { (13.5, 400) };
-            let Some(para) = sh.para(&line.text, size, weight, (w - x - EDGE).max(40.0)) else { continue };
+            rtl = begins_rtl(&line.text).unwrap_or(rtl);
+            let Some(para) = sh.para(&line.text, size, weight, (w - x - EDGE).max(40.0), rtl) else { continue };
             let h = para.h;
             pieces.push(Piece { line, para, x, y });
             y += h + 3.0;
@@ -408,17 +413,18 @@ pub fn body(ui: &mut Ui) {
         ui.text(&f.name, q, 12.5, 600, c.text);
     }
     // What is quoted has a line beside it, which goes on through the gaps.
-    let mut bars: Vec<(usize, f32, f32)> = vec![];
+    let mut bars: Vec<((usize, bool), f32, f32)> = vec![];
     for p in &s.pieces {
         for deep in 0..p.line.quoted.min(5) {
-            match bars.iter_mut().rev().find(|b| b.0 == deep).filter(|b| p.y - b.2 < BLANK + 6.0) {
+            let of = (deep, p.para.rtl);
+            match bars.iter_mut().rev().find(|b| b.0 == of).filter(|b| p.y - b.2 < BLANK + 6.0) {
                 Some(b) => b.2 = p.y + p.para.h,
-                None => bars.push((deep, p.y, p.y + p.para.h)),
+                None => bars.push((of, p.y, p.y + p.para.h)),
             }
         }
     }
-    for (deep, from, to) in bars {
-        ui.p.fill(rect(EDGE + deep as f32 * QUOTE, from, 2.5, to - from), 1.2, c.track);
+    for ((deep, rtl), from, to) in bars {
+        ui.p.fill(ui.p.beside(rtl, rect(EDGE + deep as f32 * QUOTE, from, 2.5, to - from)), 1.2, c.track);
     }
     for p in &s.pieces {
         let r = rect(0.0, p.y, a.w, p.para.h);
@@ -426,11 +432,12 @@ pub fn body(ui: &mut Ui) {
             continue;
         }
         let links: Vec<_> = p.line.links.iter().map(|l| (l.0, l.1, c.accent)).collect();
-        ui.p.para_with(&p.para, p.x, p.y, if p.line.quoted > 0 { c.dim } else { c.text }, &links);
+        let at = ui.p.beside(p.para.rtl, rect(p.x, p.y, p.para.w, p.para.h));
+        ui.p.para_with(&p.para, at.x, at.y, if p.line.quoted > 0 { c.dim } else { c.text }, &links);
         for (from, to, url) in &p.line.links {
             for r in p.para.covers(*from, *to).into_iter().filter(|r| r.w > 0.0) {
                 let words: String = p.line.text.chars().skip(*from).take(to - from).collect();
-                let r = r.offset(p.x, p.y);
+                let r = ui.p.within(&p.para, at.x, at.y, r);
                 underline(ui, r, c.accent);
                 let s = ui.spot(r.inset(-3.0, -1.0), &words, 6.0, Act::Url(url.clone()));
                 s.detail = site(url).into();
