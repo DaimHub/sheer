@@ -1714,14 +1714,11 @@ fn quiet(st: &mut State) {
     st.own.clear();
 }
 
-/// Somebody has been copying for a while; the pictures are the ones Windows comes with.
-fn copy(st: &mut State) {
-    let utc = os::util::now();
-    let mut put = |k, ago, p| {
-        st.stash.push(k, utc - ago, p);
-    };
-    let mut at = 86400 * 3;
-    for (i, name) in [
+// They are large, and to read all of them takes a second or two. So that is done once, and not again for every example.
+thread_local!(static SCENERY: Vec<(String, Picture)> = scenery());
+/// The pictures that Windows comes with, as far as this one has them.
+fn scenery() -> Vec<(String, Picture)> {
+    let names = [
         "Screen\\img105",
         "Wallpaper\\ThemeB\\img25",
         "Wallpaper\\ThemeC\\img30",
@@ -1730,16 +1727,26 @@ fn copy(st: &mut State) {
         "Wallpaper\\ThemeA\\img21",
         "Wallpaper\\Windows\\img19",
         "Screen\\img101",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let known = |(i, name): (usize, &str)| {
         let path = format!("C:\\Windows\\Web\\{name}.jpg");
-        if let Ok(Pixels { w, h, .. }) = os::image::load(&path, 4096) {
-            let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-            put(StashKind::Image(path), at, Some(Picture { w, h, bytes, shot: i % 2 == 1 }));
-            at /= 3;
-        }
+        let Pixels { w, h, .. } = os::image::load(&path, 4096).ok()?;
+        let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Some((path, Picture { w, h, bytes, shot: i % 2 == 1 }))
+    };
+    names.into_iter().enumerate().filter_map(known).collect()
+}
+
+/// Somebody has been copying for a while.
+fn copy(st: &mut State) {
+    let utc = os::util::now();
+    let mut put = |k, ago, p| {
+        st.stash.push(k, utc - ago, p);
+    };
+    let mut at = 86400 * 3;
+    for (path, picture) in SCENERY.with(Clone::clone) {
+        put(StashKind::Image(path), at, Some(picture));
+        at /= 3;
     }
     put(StashKind::Text("#2f7cf6".into()), 400, None);
     put(
