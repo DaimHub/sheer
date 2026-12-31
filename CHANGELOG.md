@@ -16,6 +16,7 @@ written for those who use Sheer: what they will notice, in plain words, and what
 - Whatever opens at the bar stops where it should, as it does at the status bar. A panel went a little too far and came back down, with everything on it. The bar did the same when it came out of hiding, and it lifted a little before it went back.
 - When the music or a video is over, its island gets narrower until it is gone, without leaving its place, and the others close the gap. It used to fly up across the screen.
 - An island that you take off the bar goes the same way, and the settings close where they are after you have moved them.
+- The keys of the music stay for as long as you point at them. They flickered under the pointer on “Previous” or “Next” when there was nothing to go back or on to, as with a single video in the browser.
 - The light under the pointer is the same everywhere: it comes up softly, glides from one button to the next and goes out softly. Between buttons of different widths it used to jump, most of all in the status bar. On what is white, like a tile that is switched on, it could hardly be seen, so there it is dark now.
 - With Sheer in Arabic or Persian, messages from the phone stood outside of their bubbles, and in notes and mails the caret, the links and the boxes to tick were in the wrong place.
 - Notes, mails and messages in Arabic, Persian or Hebrew begin at the right, in every language of Sheer, and the arrow keys go where they point. Each line goes by its first letter.

@@ -1274,6 +1274,13 @@ impl Page {
             Place::Body(i) | Place::Side(i) => self.part(p)?.out.spots.get(i),
         }
     }
+    /// Whether that is on the music of the bar: on the part that leads to the player, or on whatever lies there. Pointing at it brings
+    /// its keys, so all of them count, also the one that has nothing to do just now because no song follows. Otherwise they would go from
+    /// under the pointer that has brought them, and come back, for as long as it stays.
+    pub fn on_music(&self, p: Place) -> bool {
+        let Some((x, y)) = self.spot(p).map(|s| s.r.center_point()) else { return false };
+        matches!(p, Place::Chrome(i) if self.out.spots[..=i].iter().any(|s| matches!(s.act, Act::Toggle(What::Player)) && s.r.contains(x, y)))
+    }
     /// Where a spot is on the page, scrolling included.
     pub fn place(&self, p: Place) -> Option<Rect> {
         let r = self.spot(p)?.r;
@@ -1878,6 +1885,56 @@ mod tests {
                 }
             }
             assert!(kept > 150 && gone > 3, "{kept} {gone}");
+        });
+    }
+    /// The pointer rests somewhere on the island of the date while a song plays, whatever its player can do. If the keys come because
+    /// that is on the music, it still is when they are there, or they would go at once and come back for as long as it rests.
+    #[test]
+    fn the_keys_of_the_music_stay_under_the_pointer_that_brought_them() {
+        paint(|easel| {
+            use crate::state::{Live, Reach};
+            use smooth_core::config::Island;
+            let (gfx, mut st, what) = (easel.gfx(), state(), What::Island(Island::Status));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            let going = crate::render::full(Default::default()).downloads.going;
+            assert!(!going.is_empty());
+            for n in 0..64 {
+                easel.breathe();
+                let [prev, next, playing, long, ring, rtl] = std::array::from_fn(|i| n >> i & 1 == 1);
+                if ring && !playing {
+                    // Then the files are what it tells.
+                    continue;
+                }
+                let mut t = crate::state::tests::track("player", playing);
+                (t.can_prev, t.can_next) = (prev, next);
+                if long {
+                    t.title = "A song with a name that takes a good deal more room".into();
+                }
+                st.track = Some(t);
+                st.downloads.going = if ring { going.clone() } else { vec![] };
+                st.rtl = rtl;
+                let show = |st: &State| {
+                    let cx = Cx { gfx, st, motion: Motion::default(), ctx: around(), scale: 1.0, lens: &lens, shelf: &shelf };
+                    let (w, h) = views::size(st, &gfx.shared, cx.ctx, &what);
+                    Surface::new(&cx, &style, (1920.0, 1080.0), &what, rect(0.0, 0.0, w, h), (0.5, 1.0)).unwrap()
+                };
+                st.reach = None;
+                let without = show(&st);
+                let r = without.rect;
+                st.reach = Some(Reach { monitor: around().monitor, width: r.w, hold: !playing });
+                let with = show(&st);
+                assert_eq!((st.live(around().monitor), with.page.order().len()), (Live::Media, without.page.order().len() + 3));
+                let mut rested = 0;
+                // A pixel is less than a unit where everything is shown larger.
+                for (x, y) in (0..4 * r.w as i32).flat_map(|x| (0..r.h as i32).map(move |y| (x as f32 / 4.0, y as f32 + 0.5))) {
+                    let on = |s: &Surface| s.page.hit(x, y).is_some_and(|p| s.page.on_music(p));
+                    if on(&without) {
+                        rested += 1;
+                        assert!(on(&with), "at {x} {y} of {r:?}, previous {prev}, next {next}, playing {playing}, long {long}, a ring {ring}, from the right {rtl}");
+                    }
+                }
+                assert!(rested > 16_000, "{rested}");
+            }
         });
     }
     #[test]

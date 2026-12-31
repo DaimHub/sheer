@@ -2696,8 +2696,7 @@ impl App {
             let on = slot == Slot::Beside || place == Some(crate::overlay::SIGN);
             return (on && what != Live::Idle && what == self.st.rests()).then(|| (s.m.id, views::bar::beside_size(&self.st, &self.gfx.shared, s.ctx).0));
         }
-        let on = matches!(f.page.spot(place?).map(|s| &s.act), Some(Act::Toggle(What::Player) | Act::Media(_)));
-        (self.st.cfg.pill.keys && what == Live::Media && on).then_some((s.m.id, f.rect.w))
+        (self.st.cfg.pill.keys && what == Live::Media && f.page.on_music(place?)).then_some((s.m.id, f.rect.w))
     }
     /// Its keys come when the pointer rests there, not when it passes by, and go with it. Next to an upright bar they are on glass
     /// of their own, so the pointer has a moment to get there.
