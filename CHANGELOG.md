@@ -34,6 +34,7 @@ written for those who use Sheer: what they will notice, in plain words, and what
 - A window as large as the screen that nobody can see does not hide the bar any more.
 - With a picture of your own for Start, or another size of the icons, the icons turn and grow around their own middle again.
 - What is found while you type, and every other list, gives its memory back once it has gone. It could stay there until Sheer ended.
+- After a click in a list that changes at once, only that list is painted anew. Now and then it was everything on the screen.
 - A click on “Sheer is now …” after an update shows what is new in the version you have, at once and also without the internet. It used to show the newest version on GitHub, whichever that was.
 - An update that Windows or a virus scanner gets in the way of always leaves a Sheer that starts.
 - When an installer needs Sheer out of the way for a moment, it leaves at once, gives the taskbar back, and Windows starts it again afterwards. It used to stay in the way, and then to be gone.

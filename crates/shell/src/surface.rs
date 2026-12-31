@@ -92,7 +92,7 @@ impl DragIcon {
 
 impl Drop for DragIcon {
     fn drop(&mut self) {
-        let _ = self.host.Children().and_then(|c| c.Remove(&self.layer.visual));
+        let _ = take_out(&self.host, &self.layer.visual);
     }
 }
 
@@ -119,6 +119,16 @@ fn mark(slot: &mut Option<Frame>, at: Option<(Rect, f32)>, cx: &Cx, spring: Opti
         *slot = Some(f);
     }
     slot.as_ref().unwrap().go(px(r, cx.scale), q * cx.scale, spring, Duration::ZERO)
+}
+
+/// Take a part out of what it is in. Windows takes a container apart once nobody holds it any more, with all that is in it, however deep. What is
+/// free by that does not have to be taken out.
+fn take_out(host: &ContainerVisual, part: &impl Interface) -> Result<()> {
+    let part = part.cast::<Visual>()?;
+    match part.Parent() {
+        Ok(_) => host.Children()?.Remove(&part),
+        Err(_) => Ok(()),
+    }
 }
 
 /// A scrolled part. It is painted in strips, and only the ones near the view exist.
@@ -155,9 +165,8 @@ impl Drop for Body {
     /// part them, and all that is painted there would stay in memory. Whatever else is on it stays until its own time is over, such as the
     /// light where somebody has just clicked.
     fn drop(&mut self) {
-        let Ok(kids) = self.scroller.Children() else { return };
         for l in self.strips.values() {
-            let _ = kids.Remove(&l.visual);
+            let _ = take_out(&self.scroller, &l.visual);
         }
     }
 }
@@ -583,7 +592,7 @@ impl Gone {
         Gone { host: host.clone(), part, at: Instant::now() + time, _list: None }
     }
     fn remove(&self) -> Result<()> {
-        self.host.Children()?.Remove(&self.part)
+        take_out(&self.host, &self.part)
     }
 }
 
@@ -2179,9 +2188,9 @@ mod tests {
                     assert!(painted > 0 && there > painted, "step {step}: {what:?} was taken to pieces too early");
                     fading += 1;
                 }
-                // What is on its way out is still where it will be taken from. A light spreads on after the list that it is on has gone.
-                assert!(pages().flat_map(|p| &p.gone).all(|g| g.part.Parent().is_ok()), "step {step}: something has gone before its time");
+                // What is on its way out is still where it will be taken from. Only a light that has not spread to its end goes with its list.
                 let holds = |p: &Page, v: &ContainerVisual| [&p.root, &p.above].contains(&v) || [&p.body, &p.side].into_iter().flatten().any(|b| b.scroller == *v);
+                assert!(pages().all(|p| p.gone.iter().all(|g| g.part.Parent().is_ok() || !holds(p, &g.host))), "step {step}: something has gone before its time");
                 late += pages().map(|p| p.gone.iter().filter(|g| !holds(p, &g.host)).count()).sum::<usize>();
                 let there: Vec<_> = pages().flat_map(|p| [&p.body, &p.side]).flatten().flat_map(|b| b.strips.values().map(|l| l.visual.clone())).collect();
                 seen.extend(there.iter().filter(|v| !seen.contains(v)).cloned().collect::<Vec<_>>());
