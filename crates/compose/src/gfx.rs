@@ -7,6 +7,7 @@ use smooth_shapes::damage::{bare, damage, Mark, Px};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -28,7 +29,7 @@ pub struct Gfx {
     d3d: RefCell<ID3D11Device>,
     surfaces: CompositionGraphicsDevice,
     pub shared: Rc<Shared>,
-    /// Bumped when the graphics device is replaced; every surface must be painted again.
+    /// The number of the graphics device. When it is replaced every surface must be painted again.
     generation: Cell<u64>,
     /// Something could not be painted, whether or not somebody has asked how it went.
     failed: Cell<bool>,
@@ -49,6 +50,13 @@ pub(crate) fn d3d_device() -> Result<ID3D11Device> {
         }
         dev.ok_or(last)
     }
+}
+
+/// The number of a device. No other has the same, whether it takes the place of one or belongs to another `Gfx`: what has been made for one can
+/// not be painted with on any other, and pictures are kept for longer than either.
+fn another() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Relaxed) + 1
 }
 
 /// Whoever has it, only one thread at a time paints.
@@ -78,7 +86,7 @@ impl Gfx {
     fn made(compositor: Compositor, (m, letters): (Machine, Letters)) -> Result<Rc<Gfx>> {
         let surfaces = unsafe { compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&m.device)? };
         let shared = Rc::new(Shared::new(&m.factory, letters)?);
-        Ok(Rc::new(Gfx { compositor, shared, factory: m.factory, device: RefCell::new(m.device), d3d: RefCell::new(m.d3d), surfaces, generation: Cell::new(1), failed: Cell::default() }))
+        Ok(Rc::new(Gfx { compositor, shared, factory: m.factory, device: RefCell::new(m.device), d3d: RefCell::new(m.d3d), surfaces, generation: Cell::new(another()), failed: Cell::default() }))
     }
     /// Only what is needed to measure text.
     pub fn fonts() -> Result<Shared> {
@@ -109,7 +117,7 @@ impl Gfx {
             Ok(())
         })();
         if made.is_ok() {
-            self.generation.set(self.generation.get() + 1);
+            self.generation.set(another());
         }
         made.is_ok()
     }
@@ -293,9 +301,43 @@ impl Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::painter::Bitmap;
     use crate::stage::{breathe, play};
     use smooth_shapes::color::Color;
 
+    /// A picture may be kept for as long as the program runs, and what was made of it for one device is of no use to the next, whether that has
+    /// taken its place or is somebody else's.
+    #[test]
+    fn a_picture_can_be_shown_on_every_device() {
+        thread_local!(static KEPT: RefCell<Vec<Rc<Bitmap>>> = const { RefCell::new(vec![]) });
+        for turn in 0..7_u32 {
+            play(move |gfx| {
+                let mut kept = KEPT.take();
+                let mut n = turn + 7;
+                let mut lot = |below: u32| {
+                    n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (n >> 16) % below
+                };
+                for _ in 0..6 {
+                    let (w, h, c) = (1 + lot(40), 1 + lot(40), [lot(256) as u8, lot(256) as u8, lot(256) as u8, 255]);
+                    kept.push(Bitmap::new(w, h, c.repeat((w * h) as usize)));
+                }
+                // Its device is the first one of some, and the second or the third of others.
+                for again in 0..=turn % 3 {
+                    assert!(again == 0 || gfx.renew());
+                    for b in &kept {
+                        let size = (b.w as f32, b.h as f32);
+                        let px = gfx.offscreen(b.w, b.h, 1.0, |p| p.image(b, rect(0.0, 0.0, size.0, size.1), 0.0, 1.0)).unwrap();
+                        let middle = ((b.h / 2 * b.w + b.w / 2) * 4) as usize;
+                        assert!(px[middle..][..4].iter().zip(&b.bgra).all(|(is, was)| is.abs_diff(*was) < 3), "{size:?}, turn {turn}: {:?} and not {:?}", &px[middle..][..4], &b.bgra[..4]);
+                        let owner = unsafe { b.on(gfx, &gfx.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap()).unwrap().GetFactory() }.unwrap();
+                        assert_eq!(owner.cast::<IUnknown>(), gfx.factory.cast::<IUnknown>(), "{size:?} was made for somebody else, turn {turn}");
+                    }
+                }
+                KEPT.set(kept);
+            });
+        }
+    }
     /// Whatever has become of the old one, and whether or not it says so.
     #[test]
     fn another_device_paints_everything_again() {
