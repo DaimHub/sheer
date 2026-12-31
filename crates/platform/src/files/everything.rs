@@ -1,5 +1,6 @@
 //! Asks the program Everything, from version 1.4.1 on, for files, the way its makers describe in `everything_ipc.h`.
 use super::{of_use, words, Hit, OF_NO_USE};
+use crate::util::by_default;
 use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ unsafe extern "system" fn receive(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(1);
         }
     }
-    DefWindowProcW(h, msg, w, l)
+    by_default(h, msg, w, l)
 }
 
 fn send(h: HWND, msg: u32, w: usize, l: isize) -> bool {

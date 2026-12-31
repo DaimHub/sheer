@@ -33,6 +33,15 @@ pub fn hwnd(h: isize) -> HWND {
 pub fn id(h: HWND) -> isize {
     h.0 as isize
 }
+/// What Windows does with a message that is not for us. Without a window it may mean all there are, and wait for good for one that never
+/// answers, so then nothing is done.
+pub fn by_default(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if h.is_invalid() {
+        LRESULT(0)
+    } else {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+}
 /// Text of a fixed-size, zero-terminated buffer.
 pub fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])

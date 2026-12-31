@@ -2,7 +2,7 @@
 //! picture. It never takes the keyboard. Dragged it moves, the wheel makes it larger or smaller (with Ctrl: lets more or less
 //! through), a double click or its button closes it.
 use crate::image::{self, Pixels};
-use crate::util::{cursor, hwnd, id, thread};
+use crate::util::{by_default, cursor, hwnd, id, thread};
 use smooth_core::float::{dressed, first, stretch, within, zoom, Dress, Sheet};
 use smooth_core::{rect, Between, Rect};
 use smooth_motion::{Animated, Motion};
@@ -47,7 +47,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_MOUSEWHEEL => Did::Wheel((w.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32, w.0 & 8 != 0),
         WM_DISPLAYCHANGE | WM_DPICHANGED => Did::Screens,
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+        _ => return by_default(h, m, w, l),
     };
     DID.with_borrow_mut(|d| d.push(did));
     LRESULT(0)

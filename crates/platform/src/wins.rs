@@ -1267,7 +1267,7 @@ mod tests {
                     WM_APP => LATE.store(w.0 as u32, Relaxed),
                     // The test is over, or has been for long.
                     WM_CLOSE | WM_TIMER => PostQuitMessage(0),
-                    _ => return DefWindowProcW(h, m, w, l),
+                    _ => return crate::util::by_default(h, m, w, l),
                 }
                 LRESULT(0)
             }

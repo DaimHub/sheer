@@ -1,6 +1,6 @@
 //! Windows and their messages. A window procedure only writes down what happened; the program
 //! reads it later, so nothing is ever called back in the middle of something else.
-use smooth_platform::util::{hwnd, id};
+use smooth_platform::util::{by_default, hwnd, id};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -331,7 +331,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_IME_SETCONTEXT => {
                 // We draw the composition string inline; keep only the candidate list window.
                 let flags = l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize);
-                return DefWindowProcW(h, m, w, LPARAM(flags));
+                return by_default(h, m, w, LPARAM(flags));
             }
             WM_IME_STARTCOMPOSITION => {}
             WM_IME_COMPOSITION => {
@@ -370,7 +370,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_ACTIVATE => {
                 push(Ev::Active(me, w.0 & 0xffff != WA_INACTIVE as usize));
                 // This is what gives the window the keyboard.
-                return DefWindowProcW(h, m, w, l);
+                return by_default(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => {
@@ -426,7 +426,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
                 }
-                return DefWindowProcW(h, m, w, l);
+                return by_default(h, m, w, l);
             }
             // ABN_POSCHANGED (1): Explorer recalculated the work area; check our strip.
             // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
@@ -435,7 +435,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call([Call::Quit, Call::Claude, Call::Listed].into_iter().find(|c| w.0 == *c as usize).unwrap_or(Call::Show))),
-            _ => return DefWindowProcW(h, m, w, l),
+            _ => return by_default(h, m, w, l),
         }
         LRESULT(0)
     }
@@ -453,7 +453,7 @@ pub fn register() -> Result<()> {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
         unsafe extern "system" fn deaf(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-            unsafe { DefWindowProcW(h, m, w, l) }
+            by_default(h, m, w, l)
         }
         for name in [CLASS, HOST, DEAF] {
             let proc = if name == DEAF { deaf } else { proc };
@@ -504,7 +504,7 @@ unsafe extern "system" fn listener(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             return LRESULT(0);
         }
         if m != IDS.get()[0] || m == 0 {
-            return DefWindowProcW(h, m, w, l);
+            return by_default(h, m, w, l);
         }
         let asks = w.0 == HSHELL_GETMINRECT as usize;
         // What it points to is only there during the call.

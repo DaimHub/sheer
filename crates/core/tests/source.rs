@@ -71,6 +71,14 @@ fn there_is_one_way_to_end() {
     assert!(safe > 5 && bad.is_empty(), "{safe} {bad:#?}");
 }
 
+/// Tests also hand us messages that are for no window. `util::by_default` does not bother Windows with those, which never comes back from
+/// some of them.
+#[test]
+fn there_is_one_way_to_leave_a_message_to_windows() {
+    let all: Vec<_> = files().into_iter().filter(|(_, s)| s.contains("DefWindowProc") || s.contains("DefDlgProc")).map(|f| f.0).collect();
+    assert!(all.len() == 1 && all[0].ends_with("util.rs"), "{all:#?}");
+}
+
 /// Each test has a thread of its own, and Windows may never be done with one that ends while the compositor still has work of it. `stage`
 /// has one thread for all of them.
 #[test]

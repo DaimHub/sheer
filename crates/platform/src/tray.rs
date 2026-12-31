@@ -1,7 +1,7 @@
 //! Notification-area icons. Programs send them to whatever window is called `Shell_TrayWnd`;
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
 use crate::image::{self, Pixels};
-use crate::util::{hwnd, id, text};
+use crate::util::{by_default, hwnd, id, text};
 use crate::Post;
 use smooth_core::config::tray_key;
 use std::cell::{Cell, RefCell};
@@ -593,7 +593,7 @@ pub fn return_tasks() {
 /// Stands in for Explorer's list of tasks: looks at the badges and passes everything on, so Explorer has them too.
 unsafe extern "system" fn tasks_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m < WM_USER {
-        return unsafe { DefWindowProcW(h, m, w, l) };
+        return by_default(h, m, w, l);
     }
     if let DONE | PACE = m {
         let news = HOST.with_borrow_mut(|host| {
@@ -786,7 +786,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             // Everything else that programs ask of the taskbar goes to the real one.
             _ if m >= WM_USER => forward(m, w, l),
-            _ => DefWindowProcW(h, m, w, l),
+            _ => by_default(h, m, w, l),
         }
     }
 }
@@ -1194,7 +1194,7 @@ mod tests {
             if m == CALLBACK {
                 GOT.with_borrow_mut(|v| v.push((w.0, l.0 & 0xFFFF)));
             }
-            unsafe { DefWindowProcW(h, m, w, l) }
+            by_default(h, m, w, l)
         }
         let h = unsafe {
             let wc = WNDCLASSW { lpfnWndProc: Some(hear), lpszClassName: w!("SheerTrayTest"), ..Default::default() };
