@@ -260,7 +260,10 @@ impl Body {
             }
             keep
         });
-        self.moves.begin(Instant::now(), cx.motion.follow());
+        // What only comes into view shows the same moment as what is there already.
+        if again {
+            self.moves.begin(Instant::now(), cx.motion.follow());
+        }
         // The view says once what there is, for all strips that ask.
         let wanted: Vec<i32> = (from..=to).filter(|i| again || !self.strips.contains_key(i)).collect();
         if let (Some(first), Some(last)) = (wanted.first(), wanted.last()) {
@@ -338,6 +341,16 @@ impl Body {
             glide(&self.scroller, 0.0, -(to * k).round(), cx.motion.glide())?;
         }
         self.mark(k, None)
+    }
+    /// All of it from some row on is `by` further down now than it was with the list at `was`, and what is seen of that stays where it is.
+    /// So does the light on it.
+    fn lift(&mut self, cx: &Cx, w: &What, was: f32, by: f32) -> Result<()> {
+        let to = (was + by).between(0.0, self.limit());
+        let k = cx.scale;
+        self.light.spread((self.area.w * k, self.total * k), (0.0, (to * k).round() - (was * k).round()), Instant::now())?;
+        self.scroll = to;
+        self.paint(cx, w, false)?;
+        self.settle(k)
     }
     /// Put it once more where it has scrolled to, and what glides on it where that belongs.
     fn settle(&self, k: f32) -> Result<()> {
@@ -607,8 +620,8 @@ pub struct Page {
     /// Another scrolled part next to it.
     side: Option<Body>,
     light: Light,
-    /// What the pointer is on, and what that is called.
-    on: Option<(Place, String)>,
+    /// What the pointer is on, what that is called, and where it is among the others.
+    on: Option<(Place, String, Rect)>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -906,8 +919,12 @@ impl Page {
             self.sprites(cx, &pal)?;
         }
         let (body, side, [first, second]) = (self.body.take(), self.side.take(), std::mem::take(&mut self.kept));
+        let scroll = body.as_ref().filter(|_| !swap.body && matches!(w, What::Settings(_))).map(|b| b.scroll);
         self.body = self.scrolled(cx, w, self.out.body, body, views::body, swap.body, self.out.tail, first)?;
         self.side = self.scrolled(cx, w, self.out.side, side, views::side, swap.side, false, second)?;
+        if let Some(scroll) = scroll {
+            self.keep_place(cx, w, scroll)?;
+        }
         if swap.body || swap.side {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
@@ -933,18 +950,37 @@ impl Page {
 
     /// What the pointer is on may just have moved, or got another number. The light stays on it.
     fn stay_on(&mut self, cx: &Cx) -> Result<()> {
-        let Some((p, name)) = &self.on else { return Ok(()) };
-        let same = |p: Place| self.spot(p).filter(|s| s.label == *name);
-        let all = |n: usize, of: fn(usize) -> Place| (0..n).map(of).filter(|p| same(*p).is_some()).collect::<Vec<_>>();
+        let Some((p, name, r)) = &self.on else { return Ok(()) };
+        self.hover(cx, self.by_now(*p, name, *r))
+    }
+    /// Which one that is by now: it is still called the same, whatever has come or gone around it. Of two with one name it is the one that
+    /// has only gone up or down. If that does not tell them apart either, nobody can say which it was.
+    pub fn by_now(&self, p: Place, name: &str, was: Rect) -> Option<Place> {
+        let same = |p: &Place| self.spot(*p).filter(|s| s.label == name);
+        if same(&p).is_some() {
+            return Some(p);
+        }
         let spots = |b: &Option<Body>| b.as_ref().map_or(0, |b| b.out.spots.len());
-        let found = match p {
-            _ if same(*p).is_some() => vec![*p],
-            Place::Chrome(_) => all(self.out.spots.len(), Place::Chrome),
-            Place::Body(_) => all(spots(&self.body), Place::Body),
-            Place::Side(_) => all(spots(&self.side), Place::Side),
+        let (n, of) = match p {
+            Place::Chrome(_) => (self.out.spots.len(), Place::Chrome as fn(usize) -> Place),
+            Place::Body(_) => (spots(&self.body), Place::Body as _),
+            Place::Side(_) => (spots(&self.side), Place::Side as _),
         };
-        // Two with one name: nobody can tell which it was.
-        self.hover(cx, Some(found).filter(|f| f.len() == 1).map(|f| f[0]))
+        let mut all: Vec<Place> = (0..n).map(of).filter(|p| same(p).is_some()).collect();
+        if all.len() > 1 {
+            all.retain(|p| same(p).is_some_and(|s| (s.r.x, s.r.w, s.r.h) == (was.x, was.w, was.h)));
+        }
+        Some(all).filter(|a| a.len() == 1).map(|a| a[0])
+    }
+    /// In the settings a click may bring a row, or take one away, above what was clicked. That stays under the pointer all the same, so
+    /// that whoever clicks on one after the other does not have to look for each of them again. `scroll`: how far down the list was.
+    fn keep_place(&mut self, cx: &Cx, w: &What, scroll: f32) -> Result<()> {
+        let Some((p @ Place::Body(_), name, was)) = &self.on else { return Ok(()) };
+        let by = self.by_now(*p, name, *was).and_then(|p| self.spot(p)).map_or(0.0, |s| s.r.y - was.y);
+        match &mut self.body {
+            Some(b) if by != 0.0 => b.lift(cx, w, scroll, by),
+            _ => Ok(()),
+        }
     }
 
     fn parts(&mut self, cx: &Cx, pal: &Palette, soft: bool) -> Result<()> {
@@ -1350,7 +1386,7 @@ impl Page {
         self.hover_at(cx, p, Instant::now())
     }
     fn hover_at(&mut self, cx: &Cx, p: Option<Place>, now: Instant) -> Result<()> {
-        self.on = p.and_then(|p| self.spot(p).map(|s| (p, s.label.clone())));
+        self.on = p.and_then(|p| self.spot(p).map(|s| (p, s.label.clone(), s.r)));
         let (k, on) = (cx.scale, cx.motion.feedback());
         let part = |p: Place| match p {
             Place::Chrome(_) => 0,
@@ -1831,6 +1867,57 @@ mod tests {
             assert!(pairs > 100, "{pairs}");
         });
     }
+    /// Buttons are put on the island of the date one after the other, and taken off it again. Each brings a row above all of them, and all
+    /// the same the one that was clicked stays under the pointer, with the light on it.
+    #[test]
+    fn what_was_clicked_in_the_settings_stays_under_the_pointer() {
+        paint(|easel| {
+            use crate::state::Page as Topic;
+            use smooth_core::config::Piece;
+            let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            for scale in [1.0, 1.5] {
+                let what = What::Settings(Topic::Date);
+                let mut s = None::<Surface>;
+                st.cfg.date = Default::default();
+                let mut lifted = 0;
+                for (n, (p, on)) in Piece::buttons().take(4).flat_map(|p| [(p, true), (p, false), (p, true)]).enumerate() {
+                    let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
+                    let r = rect(400.0, 100.0, 940.0, 620.0);
+                    let s = s.get_or_insert_with(|| Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap());
+                    // The one among the buttons, not the row it gets.
+                    let name = views::pieces::name(p);
+                    let at = |s: &Surface| s.page.order().into_iter().rev().find(|q| s.page.spot(*q).is_some_and(|s| s.label == name)).unwrap();
+                    let chip = at(s);
+                    let place = s.page.spot(chip).unwrap().r;
+                    s.page.body.as_mut().unwrap().show(&cx, &what, place).unwrap();
+                    s.page.hover_at(&cx, Some(chip), Instant::now() - Duration::from_secs(2)).unwrap();
+                    let scroll = |s: &Surface| s.page.body.as_ref().unwrap().scroll;
+                    let (was, from) = (s.page.place(chip).unwrap(), scroll(s));
+                    let lamp = |s: &Surface| lit(&s.page, Instant::now())[0].0.y - (scroll(s) * scale).round();
+                    let shone = lamp(s);
+                    st.cfg.date.bring(p, on);
+                    let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
+                    s.update(&cx, &what, r, topic::ALL, None).unwrap();
+                    // The rows are on their way for a while, and somebody may click again before they are there.
+                    let until = Instant::now() + Duration::from_millis(if n % 3 == 1 { 40 } else { 600 });
+                    loop {
+                        easel.breathe();
+                        let now = s.page.place(at(s)).unwrap();
+                        assert!((now.y - was.y).abs() < 0.01 && now.x == was.x, "{p:?} {on} at {scale}: {was:?} becomes {now:?}");
+                        assert!((lamp(s) - shone).abs() < 1.51, "{p:?} {on} at {scale}: the light is {} away", lamp(s) - shone);
+                        assert_eq!(s.page.on.as_ref().map(|o| o.0), Some(at(s)));
+                        if !s.page.under_way() || Instant::now() > until {
+                            break;
+                        }
+                        s.step(&cx).unwrap();
+                    }
+                    lifted += (n % 3 == 0 && scroll(s) != from) as usize;
+                }
+                assert_eq!(lifted, 4, "at {scale}");
+            }
+        });
+    }
     /// The bar grows, a list gets shorter, the colours change, all of that under the pointer: what is lit stays lit wherever it gets to,
     /// and the light goes along. Where it has gone, the light goes out.
     #[test]
@@ -1880,7 +1967,7 @@ mod tests {
                     let now = Instant::now();
                     let (is, there) = (lit(&s.page, now), lit(&s.page, now + Duration::from_millis(500)));
                     match &s.page.on {
-                        Some((p, now)) => {
+                        Some((p, now, _)) => {
                             assert_eq!(*now, name, "{what:?}, step {step}");
                             assert!(is.iter().any(|l| l.2 > 0.5), "{what:?}, step {step}: it has gone dark on {name}: {is:?}");
                             assert!(there.len() == 1 && there[0].0 == px(s.page.spot(*p).unwrap().r, scale), "{what:?}, step {step}: {there:?} instead of {name}");

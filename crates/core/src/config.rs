@@ -128,7 +128,11 @@ choice!(
 );
 choice!(
     /// What the status island shows, unless it is hidden. The microphone and the camera only while they are in use.
-    Symbol { Clock, Weather, Network, Sound, Battery, Microphone, Camera }
+    Symbol { Clock, Weather, Network, Sound, Battery, Microphone, Camera, Home }
+);
+choice!(
+    /// What a click on a sign of that island opens: the quick settings, whichever it is, or what the sign itself is about.
+    Opens { Quick, Own }
 );
 choice!(
     /// When the battery has its percentage next to it.
@@ -338,6 +342,65 @@ impl Tile {
     /// The wide ones come first, and also say how things stand.
     pub fn wide(self) -> bool {
         matches!(self, Tile::Network | Tile::Bluetooth | Tile::Sound | Tile::Power | Tile::Vpn)
+    }
+}
+
+/// What can stand on the island of the date: what it tells by itself, and buttons that somebody has put there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Piece {
+    /// The way to Home. It also says that there are notifications.
+    Home,
+    Weather,
+    /// The language of the keyboard.
+    Keyboard,
+    /// The batteries of what is connected over Bluetooth.
+    Devices,
+    Microphone,
+    Camera,
+    Network,
+    Sound,
+    Battery,
+    /// The time and the date.
+    Clock,
+    Clips,
+    Memos,
+    Settings,
+    Lock,
+    /// The menu to sign out, restart or shut down.
+    Off,
+    /// What can also be a tile of the quick settings.
+    #[serde(untagged)]
+    Tile(Tile),
+}
+
+impl Piece {
+    /// What the island tells by itself, as it is in order at first.
+    pub const OWN: [Piece; 10] = {
+        use Piece::*;
+        [Home, Weather, Keyboard, Devices, Microphone, Camera, Network, Sound, Battery, Clock]
+    };
+    /// The buttons there can be besides. The network and the sound have signs, which say more.
+    pub fn buttons() -> impl Iterator<Item = Piece> {
+        let tiles = Tile::ALL.iter().filter(|t| !matches!(t, Tile::Network | Tile::Sound)).map(|t| Piece::Tile(*t));
+        tiles.chain([Piece::Clips, Piece::Memos, Piece::Settings, Piece::Lock, Piece::Off])
+    }
+    /// Whether it is only there when somebody has put it there.
+    pub fn button(self) -> bool {
+        !Self::OWN.contains(&self)
+    }
+    fn symbol(self) -> Option<Symbol> {
+        Some(match self {
+            Piece::Home => Symbol::Home,
+            Piece::Weather => Symbol::Weather,
+            Piece::Microphone => Symbol::Microphone,
+            Piece::Camera => Symbol::Camera,
+            Piece::Network => Symbol::Network,
+            Piece::Sound => Symbol::Sound,
+            Piece::Battery => Symbol::Battery,
+            Piece::Clock => Symbol::Clock,
+            _ => return None,
+        })
     }
 }
 
@@ -1053,10 +1116,35 @@ pub struct Status {
     pub keyboard: Shows,
     /// The pill names the new language when it changes.
     pub keyboard_pill: bool,
+    /// All that has a place there, one after the other. What the island tells by itself keeps its place while it is hidden; a
+    /// button is there as long as it is in this list.
+    #[serde(deserialize_with = "known")]
+    pub order: Vec<Piece>,
+    pub click: Opens,
+    /// How large all of that is, and how much space lies between, in per cent.
+    pub size: f32,
+    pub space: f32,
+    /// The colour of its signs: empty is that of the text, `panels` that of the panel each of them leads to, and then there are
+    /// `accent` and `#rrggbb`.
+    pub colour: String,
+    /// Each of them lies on something round of its own.
+    pub plates: bool,
+    /// Next to the speaker, how loud it is, and next to the sign of the network, what that is called.
+    pub volume_percent: bool,
+    pub network_name: bool,
 }
 impl Status {
     /// With so much left a battery is low.
     pub const LOW: u8 = 20;
+    pub const SIZE: (f32, f32) = (80.0, 140.0);
+    pub const SPACE: (f32, f32) = (50.0, 200.0);
+    /// Both for a place on their sliders. They move in steps, so that a whole number is easy to hit.
+    pub fn size_at(v: f32) -> f32 {
+        ((Self::SIZE.0 + (Self::SIZE.1 - Self::SIZE.0) * v) / 5.0).round() * 5.0
+    }
+    pub fn space_at(v: f32) -> f32 {
+        ((Self::SPACE.0 + (Self::SPACE.1 - Self::SPACE.0) * v) / 10.0).round() * 10.0
+    }
     pub fn shows(&self, s: Symbol) -> bool {
         !self.hidden.contains(&s)
     }
@@ -1064,6 +1152,73 @@ impl Status {
         self.hidden.retain(|x| *x != s);
         if !on {
             self.hidden.push(s);
+        }
+    }
+    /// Whether that is on the island as soon as it has something to tell.
+    pub fn wants(&self, p: Piece) -> bool {
+        match p {
+            Piece::Keyboard => self.keyboard != Shows::Never,
+            Piece::Devices => self.devices,
+            // They stand together, and one of them is enough.
+            Piece::Clock => self.shows(Symbol::Clock) || self.date != DateShows::Off,
+            p => p.symbol().map_or_else(|| self.order.contains(&p), |s| self.shows(s)),
+        }
+    }
+    /// Put it there, or take it away. A new button is the last one, before the time if that stands at the end.
+    pub fn bring(&mut self, p: Piece, on: bool) {
+        if self.wants(p) == on {
+            return;
+        }
+        match p {
+            Piece::Keyboard => self.keyboard = if on { Shows::Auto } else { Shows::Never },
+            Piece::Devices => self.devices = on,
+            Piece::Clock if !on => {
+                self.show(Symbol::Clock, false);
+                self.date = DateShows::Off;
+            }
+            p => match p.symbol() {
+                Some(s) => self.show(s, on),
+                None if on => self.order.insert(self.order.len() - (self.order.last() == Some(&Piece::Clock)) as usize, p),
+                None => self.order.retain(|x| *x != p),
+            },
+        }
+    }
+    /// These two change places.
+    pub fn swap(&mut self, a: Piece, b: Piece) {
+        let at = |p: Piece| self.order.iter().position(|x| *x == p);
+        if let (Some(a), Some(b)) = (at(a), at(b)) {
+            self.order.swap(a, b);
+        }
+    }
+    /// Move it, so that it stands right before that one, or after that one.
+    pub fn move_to(&mut self, p: Piece, beside: Piece, after: bool) {
+        if p == beside || !self.order.contains(&p) {
+            return;
+        }
+        let mut order = self.order.clone();
+        order.retain(|x| *x != p);
+        if let Some(at) = order.iter().position(|x| *x == beside) {
+            order.insert(at + after as usize, p);
+            self.order = order;
+        }
+    }
+    fn repair(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.order.retain(|p| !matches!(p, Piece::Tile(Tile::Network | Tile::Sound)) && seen.insert(*p));
+        // What is not in the list has the place it had at first: right after what came before it there.
+        let mut before = None;
+        for p in Piece::OWN {
+            if !self.order.contains(&p) {
+                let at = before.and_then(|b| self.order.iter().position(|x| *x == b)).map_or(0, |i| i + 1);
+                self.order.insert(at, p);
+            }
+            before = Some(p);
+        }
+        for (v, (least, most)) in [(&mut self.size, Self::SIZE), (&mut self.space, Self::SPACE)] {
+            *v = if v.is_finite() { (*v).between(least, most).round() } else { 100.0 };
+        }
+        if !matches!(self.colour.as_str(), "" | Look::ACCENT | Look::EACH) && Color::parse(&self.colour).is_none() {
+            self.colour.clear();
         }
     }
     /// Is the language of the keyboard worth a place, with these layouts to choose from? One that writes in two ways is
@@ -1549,6 +1704,14 @@ impl Default for Status {
             devices: false,
             keyboard: Shows::Auto,
             keyboard_pill: true,
+            order: Piece::OWN.into(),
+            click: Opens::Quick,
+            size: 100.0,
+            space: 100.0,
+            colour: String::new(),
+            plates: false,
+            volume_percent: false,
+            network_name: false,
         }
     }
 }
@@ -1869,6 +2032,7 @@ impl Config {
             pins.repair();
         }
         self.status.repair();
+        self.date.repair();
         let mut seen = std::collections::HashSet::new();
         self.mail.boxes.retain(|b| !b.server.trim().is_empty() && crate::mail::domain(&b.address).is_some() && seen.insert(b.address.trim().to_lowercase()));
         self.discord.app = crate::discord::app_id(&self.discord.app).unwrap_or_default();
@@ -2092,6 +2256,67 @@ mod tests {
         let c = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert_eq!((c.date.hidden, c.date.seconds), (vec![Symbol::Sound], true));
         assert_eq!(Config::parse("[date]\nhidden = [\"toaster\"]\nseconds = true").date, Status { seconds: true, ..Default::default() });
+    }
+    #[test]
+    fn what_is_on_the_island_of_the_date_can_be_arranged() {
+        use Piece::*;
+        let again = |c: &Config| Config::parse(&toml::to_string_pretty(c).unwrap());
+        // Written before it could: all of it is there, as it always was.
+        let mut c = Config::parse("[date]\nseconds = true");
+        assert_eq!(c.date.order, Piece::OWN);
+        assert!(Piece::OWN.iter().all(|p| c.date.wants(*p) == (*p != Devices)) && Piece::buttons().all(|p| !c.date.wants(p)));
+        // A new button comes before the time, which is the last. What is hidden only leaves for a while.
+        let quiet = Tile(super::Tile::Quiet);
+        c.date.bring(quiet, true);
+        c.date.bring(Lock, true);
+        c.date.bring(Lock, true);
+        c.date.bring(Home, false);
+        assert_eq!((c.date.order.len(), c.date.wants(Home), &c.date.hidden), (12, false, &vec![Symbol::Home]));
+        assert_eq!(c.date.order[8..], [Battery, quiet, Lock, Clock]);
+        assert_eq!(again(&c), c);
+        c.date.bring(Home, true);
+        c.date.bring(quiet, false);
+        assert!(c.date.hidden.is_empty() && c.date.order[0] == Home && !c.date.wants(quiet) && !c.date.order.contains(&quiet));
+        // With the time somewhere else it goes to the end.
+        c.date.swap(Clock, Home);
+        c.date.bring(quiet, true);
+        assert_eq!((c.date.order[0], c.date.order.last()), (Clock, Some(&quiet)));
+        c.date.swap(Clock, Tile(super::Tile::Vpn));
+        assert_eq!(c.date.order[0], Clock);
+        c.date.move_to(Sound, Clock, false);
+        c.date.move_to(Weather, Sound, true);
+        c.date.move_to(Memos, Sound, true);
+        c.date.move_to(Sound, Sound, true);
+        assert_eq!(c.date.order[..3], [Sound, Weather, Clock]);
+        // The time and the date are one piece, and the language and the devices have settings of their own.
+        for p in Piece::OWN.into_iter().chain(Piece::buttons()) {
+            for on in [false, true, true, false, false, true] {
+                c.date.bring(p, on);
+                assert_eq!(c.date.wants(p), on, "{p:?}");
+            }
+        }
+        assert_eq!((c.date.date, c.date.keyboard, c.date.devices), (DateShows::Off, Shows::Auto, true));
+        assert_eq!(again(&c), c);
+    }
+    #[test]
+    fn a_list_of_pieces_is_put_right() {
+        use Piece::*;
+        let order = |list: &str| Config::parse(&format!("[date]\norder = {list}")).date.order;
+        assert_eq!(order("[]"), Piece::OWN);
+        // Twice, unknown, or a tile of what has a sign already.
+        let some = order(r#"["clock", "night-light", "clock", "teapot", 3, "night-light", "sound", "home"]"#);
+        assert_eq!(some, [Clock, Tile(super::Tile::NightLight), Sound, Battery, Home, Weather, Keyboard, Devices, Microphone, Camera, Network]);
+        let c = Config::parse("[date]\nsize = 1000.0\nspace = nan\ncolour = \"mud\"\nclick = \"own\"");
+        assert_eq!((c.date.size, c.date.space, c.date.colour.as_str(), c.date.click), (140.0, 100.0, "", Opens::Own));
+        assert_eq!(Config::parse("[date]\ncolour = \"#8bd5ca\"").date.colour, "#8bd5ca");
+        assert_eq!([0.0, 0.32, 1.0].map(Status::size_at), [80.0, 100.0, 140.0]);
+        assert_eq!([0.0, 0.35, 1.0].map(Status::space_at), [50.0, 100.0, 200.0]);
+        // Every one of them has a name of its own in the file, and is found again by it.
+        for p in Piece::OWN.into_iter().chain(Piece::buttons()) {
+            let name = toml::Value::try_from(p).unwrap();
+            assert_eq!(name.clone().try_into::<Piece>().unwrap(), p, "{name}");
+        }
+        assert!(Piece::buttons().all(|p| p.button()) && !Piece::OWN.iter().any(|p| p.button()));
     }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {

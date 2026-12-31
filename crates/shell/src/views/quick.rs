@@ -3,7 +3,7 @@ use super::bar::{battery_color, battery_glyph, device_color, device_glyph, net_g
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::color::{hue, Color};
-use smooth_core::config::{Theme, Tile};
+use smooth_core::config::{Piece, Theme, Tile};
 use smooth_core::i18n::{pair, tr};
 use smooth_core::{rect, Rect};
 use smooth_platform::drives::Drive;
@@ -405,17 +405,8 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             }
         }
         Tile::Bluetooth => {
-            let on = n.bluetooth.unwrap_or(false);
-            // Of several the one that needs charging first.
-            let device = n.devices.iter().filter(|d| d.connected).min_by_key(|d| d.battery.unwrap_or(u8::MAX));
-            let device = device.map(|d| d.battery.map_or(d.name.clone(), |v| format!("{} · {}", smooth_core::i18n::percent(v), d.name)));
-            let sub = match &device {
-                _ if n.bluetooth.is_none() => tr("Not available"),
-                _ if !on => tr("Off"),
-                Some(d) => d,
-                None => tr("On"),
-            };
-            wide(ui, r, page(t), g::BLUETOOTH, "Bluetooth", sub, on, Act::Bluetooth(!on), n.bluetooth.map(|_| open(Quick::Bluetooth)));
+            let (sub, on) = stands(st, t);
+            wide(ui, r, page(t), g::BLUETOOTH, "Bluetooth", &sub, on, Act::Bluetooth(!on), n.bluetooth.map(|_| open(Quick::Bluetooth)));
         }
         Tile::Sound => {
             let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
@@ -423,24 +414,99 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             wide(ui, r, page(t), glyph, tr("Sound"), out.map_or(tr("No output"), |d| &d.name), !st.sound.muted && out.is_some(), Act::None, Some(open(Quick::Sound)));
         }
         Tile::Power => {
-            let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-            let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-            wide(ui, r, page(t), if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, open(Quick::Power), Some(open(Quick::Power)));
+            let (sub, saver) = stands(st, t);
+            wide(ui, r, page(t), if saver { g::LEAF } else { g::SPEED }, tr("Power"), &sub, saver, open(Quick::Power), Some(open(Quick::Power)));
         }
         Tile::Vpn => {
-            let on = n.vpns.iter().find(|v| v.connected);
-            let sub = match &n.dialing {
-                Some((_, connect)) => under_way(*connect),
-                None => on.map_or(tr("Not connected"), |v| &v.name),
-            };
-            wide(ui, r, page(t), g::VPN, "VPN", sub, on.is_some(), dial(st), Some(open(Quick::Vpn)));
+            let (sub, on) = stands(st, t);
+            wide(ui, r, page(t), g::VPN, "VPN", &sub, on, dial(st), Some(open(Quick::Vpn)));
         }
         _ => {}
     }
 }
+/// What there is to say about a wide tile, and whether it is on.
+fn stands(st: &State, t: Tile) -> (String, bool) {
+    let n = &st.net;
+    match t {
+        Tile::Bluetooth => {
+            let on = n.bluetooth.unwrap_or(false);
+            // Of several the one that needs charging first.
+            let device = n.devices.iter().filter(|d| d.connected).min_by_key(|d| d.battery.unwrap_or(u8::MAX));
+            let device = device.map(|d| d.battery.map_or(d.name.clone(), |v| format!("{} · {}", smooth_core::i18n::percent(v), d.name)));
+            let says = match device {
+                _ if n.bluetooth.is_none() => tr("Not available").into(),
+                _ if !on => tr("Off").into(),
+                Some(d) => d,
+                None => tr("On").into(),
+            };
+            (says, on)
+        }
+        Tile::Power => {
+            let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
+            (plan.into(), st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency))
+        }
+        Tile::Vpn => {
+            let on = n.vpns.iter().find(|v| v.connected);
+            let says = match &n.dialing {
+                Some((_, connect)) => under_way(*connect),
+                None => on.map_or(tr("Not connected"), |v| &v.name),
+            };
+            (says.into(), on.is_some())
+        }
+        _ => (String::new(), false),
+    }
+}
 
-fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
-    let (st, dark) = (ui.st, ui.c.dark);
+/// The sign of one that stands alone on the bar. The bell means notifications there.
+pub fn sign(t: Tile) -> char {
+    if t == Tile::Quiet {
+        g::MOON
+    } else {
+        tile(t).0
+    }
+}
+/// A button on the bar for something from here, or for something else that is a click away.
+pub struct Button {
+    pub glyph: char,
+    pub name: &'static str,
+    /// How it stands, in words, if its sign does not tell.
+    pub says: String,
+    /// Whether it is switched on. None for what cannot be.
+    pub on: Option<bool>,
+    /// There is nothing to it at the moment.
+    pub faint: bool,
+    pub act: Act,
+}
+pub fn button(st: &State, dark: bool, p: Piece) -> Option<Button> {
+    let simple = |glyph, name, act| Some(Button { glyph, name, says: String::new(), on: None, faint: false, act });
+    let t = match p {
+        Piece::Tile(t) => t,
+        Piece::Clips => return simple(g::STASH, tr("Clipboard"), Act::Toggle(What::Clips)),
+        Piece::Memos => return simple(g::MEMO, tr("Notes"), Act::Toggle(What::Memos)),
+        Piece::Settings => return simple(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+        Piece::Lock => return simple(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
+        Piece::Off => return simple(g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
+        _ => return None,
+    };
+    let (glyph, name) = (sign(t), tile(t).1);
+    // The wide ones have a panel of their own, and their sign is a little weaker while there is nothing on.
+    let wide = |glyph, faint, says, q| Some(Button { glyph, name, says, on: None, faint, act: Act::Toggle(What::Quick(q)) });
+    let (says, on) = stands(st, t);
+    match t {
+        Tile::Bluetooth => wide(glyph, !on, says, Quick::Bluetooth),
+        Tile::Power => wide(if on { g::LEAF } else { glyph }, false, says, Quick::Power),
+        Tile::Vpn => wide(glyph, !on, says, Quick::Vpn),
+        t => {
+            let (now, _, on, act) = small_stands(st, dark, t)?;
+            let glyph = if t == Tile::Microphones { now } else { glyph };
+            // Dark or light is no matter of on or off next to others.
+            Some(Button { glyph, name, says, on: on.filter(|_| t != Tile::Theme), faint: false, act })
+        }
+    }
+}
+
+/// A small tile: its sign, what stands below that, whether it is on, if it can be, and what a click does.
+fn small_stands(st: &State, dark: bool, t: Tile) -> Option<(char, &'static str, Option<bool>, Act)> {
     let (mut glyph, mut name) = tile(t);
     let (on, act) = match t {
         Tile::Quiet => (Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
@@ -468,9 +534,14 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::Cast => (None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         Tile::Project => (None, Act::Url(smooth_platform::util::system("DisplaySwitch.exe"))),
         Tile::Accessibility => (None, page(t)),
-        _ => return,
+        _ => return None,
     };
-    small(ui, r, t, glyph, name, on, act);
+    Some((glyph, name, on, act))
+}
+fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
+    if let Some((glyph, name, on, act)) = small_stands(ui.st, ui.c.dark, t) {
+        small(ui, r, t, glyph, name, on, act);
+    }
 }
 
 fn small_tiles(ui: &mut Ui, mut a: Rect) {

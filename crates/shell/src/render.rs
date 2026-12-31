@@ -1193,6 +1193,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-screens" => What::Menu(Menu::Screens),
         "menu-power" => What::Menu(Menu::Power),
         "menu-bar" => What::Menu(Menu::Bar),
+        "menu-piece" => What::Menu(Menu::Piece(Some(smooth_core::config::Piece::Sound))),
         "menu-date" => What::Menu(Menu::Date),
         "menu-keyboard" => What::Menu(Menu::Keyboard),
         "menu-drive" => What::Menu(Menu::Drive),
@@ -1206,7 +1207,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-reset" => What::Menu(Menu::Reset(Page::Look)),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
-        "tip-status" => What::Tip(views::bar::status(st).join(" · ")),
+        "tip-status" => What::Tip(views::pieces::status(st).join(" · ")),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
@@ -1233,7 +1234,7 @@ pub fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.cfg.pill.quiet = vec!["MSEdge".into()];
                 st.drafts.insert(Field::Words, TextBox::new("Back at two"));
                 st.drafts.insert(Field::Find, TextBox::new(views::settings::island_name(Island::Status)));
-                What::Settings(Page::Islands)
+                What::Settings(Page::Date)
             }
             Some(("settings", p)) => {
                 st.tiles.screens = vec![("upper".into(), [2560, 1440]), ("lower".into(), [2560, 720])];

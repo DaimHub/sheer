@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before an update and after it. So it is
 written for those who use Sheer: what they will notice, in plain words, and what most of them will notice first.
 
+## 1.3.0
+
+### The signs beside the clock are yours
+
+- Choose what is on that island, and in which order: Settings → Clock and status. Every sign can go now, the house too, and what you have set so far stays as it is.
+- Buttons can stand there as well: Bluetooth, the VPN, the night light, do not disturb, a screenshot and everything else the quick settings have, your copies, the notes, the settings, the lock and the way to shut down. One that is switched on lights up.
+- While that page is open you drag the signs on the island itself, and see at once how it looks.
+- A click on the network, the sound or the battery opens the quick settings, or its own page of them. That is up to you.
+- The signs have a size, a space between them and a colour of their own, the same for all or one for each, and round buttons behind them if you like. The volume can be there in per cent, and the network with its name.
+- A right click on a sign hides it, or leads to all of this.
+
+### Fixed
+
+- What you click in the settings stays under the pointer when a row comes or goes above it.
+- What changes on the bar while it is hidden is already in its place when the bar comes back.
+
 ## 1.2.5
 
 ### Faster

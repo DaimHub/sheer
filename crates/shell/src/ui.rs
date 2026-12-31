@@ -362,9 +362,13 @@ impl Default for Moves {
     }
 }
 impl Moves {
-    /// The page is painted once more. Everything on it is seen at the same moment.
+    /// The page is painted once more. Everything on it is seen at the same moment. Without `on` nothing moves, and what was on its way
+    /// is there.
     pub fn begin(&self, now: Instant, on: Option<Spring>) {
         self.time.set(self.time.get() + 1);
+        if on.is_none() {
+            self.all.borrow_mut().values_mut().for_each(|v| v.0.set(v.0.target()));
+        }
         let gone = now.saturating_duration_since(self.seen.replace(now));
         self.now.set(self.now.get() + if self.under_way() { gone.min(STEP) } else { gone });
         self.on.set(on);
@@ -1216,5 +1220,31 @@ pub mod tests {
         assert!(ms < 6400 && at(ms + 16, 1.0) == 1.0, "there after {} ms", ms - 5400);
         // What rests has no clock of its own.
         assert_eq!([at(60000, 0.0), at(60000, 0.0)], [1.0, 1.0]);
+    }
+    /// Numbers come, go and get another place at any time. On a picture without movement each of them is where it belongs, also those that
+    /// were on their way there before.
+    #[test]
+    fn without_movement_everything_is_there() {
+        let (m, mut below, mut now, on) = (Moves::default(), tests::lots(), Instant::now(), Some(Spring::new(22.0, 0.82)));
+        let (mut to, mut stopped) = (vec![], 0);
+        for name in 0..4000 {
+            let n = to.len();
+            match below(4) {
+                0 if n < 12 => to.push((name, below(400) as f32)),
+                1 if n > 0 => drop(to.remove(below(n))),
+                2 if n > 0 => to[below(n)].1 = below(400) as f32,
+                _ => {}
+            }
+            now += Duration::from_millis([2, 16, 300, 60_000][below(4)]);
+            let (moves, was) = (below(5) > 0, m.under_way());
+            m.begin(now, on.filter(|_| moves));
+            let at: Vec<f32> = to.iter().map(|t| m.value(t.0, 0.0, t.1, false)).collect();
+            m.end();
+            if !moves {
+                assert!(!m.under_way() && to.iter().zip(&at).all(|(t, at)| t.1 == *at), "{at:?} instead of {to:?}");
+                stopped += was as usize;
+            }
+        }
+        assert!(stopped > 300, "{stopped}");
     }
 }

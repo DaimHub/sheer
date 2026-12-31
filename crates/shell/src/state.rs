@@ -7,7 +7,7 @@ use smooth_core::calendars::{self, Day};
 use smooth_core::claude::Job;
 use smooth_core::color::{hue, Color, Contrast, Palette, COAL};
 use smooth_core::config::{
-    Agents, Animations, AppsOn, Border, Calendar, Config, DateShows, Edge, Glass, Hide, Island, Look, MailBox, PointerSize, Pointers, Previews, Profile, Saving, Several, Tool, TrayDrop,
+    Agents, Animations, AppsOn, Border, Calendar, Config, DateShows, Edge, Glass, Hide, Island, Look, MailBox, Piece, PointerSize, Pointers, Previews, Profile, Saving, Several, Tool, TrayDrop,
 };
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::desk::{Desk, Kept, Resume, Space};
@@ -147,6 +147,8 @@ pub enum Menu {
     Screens,
     /// The ways to show the date.
     Date,
+    /// What can be done with something on the island of the date, and then that of the bar. None for several with one click.
+    Piece(Option<Piece>),
     /// The layouts of the keyboard to choose from.
     Keyboard,
     /// What the pill can show at rest.
@@ -203,6 +205,8 @@ pub enum Page {
     Bar,
     /// What the islands are and show.
     Islands,
+    /// What is on the one of the date, and how that looks.
+    Date,
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
     Top,
@@ -222,9 +226,9 @@ pub enum Page {
 }
 impl Page {
     /// As they follow each other in the settings, group by group.
-    pub const ALL: [Page; 20] = {
+    pub const ALL: [Page; 21] = {
         use Page::*;
-        [General, Look, Keys, Bar, Islands, Apps, Top, Search, Home, Quick, Alerts, Kept, Tiles, Desk, Ai, Mail, Phone, Discord, Feeds, About]
+        [General, Look, Keys, Bar, Islands, Date, Apps, Top, Search, Home, Quick, Alerts, Kept, Tiles, Desk, Ai, Mail, Phone, Discord, Feeds, About]
     };
 }
 
@@ -313,6 +317,9 @@ pub enum Slide {
     /// The same of the islands on it.
     IslesTint,
     TopHeight,
+    /// How large everything on the island of the date is, and how far apart it is.
+    PieceSize,
+    PieceSpace,
     /// What the big window has of a shared screen.
     Big,
     /// The space between windows that share one, and that at its edges.
@@ -1572,6 +1579,8 @@ impl TrayDrag {
 pub struct State {
     /// A sign of the status bar that is being dragged: on which screen, and where.
     pub held_sign: Option<(Sign, isize, f32)>,
+    /// The one that is dragged along the island of the date, and how far its middle is from the end of that, which keeps its place.
+    pub held_piece: Option<(Piece, isize, f32)>,
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub other: Option<Other>,
@@ -2048,6 +2057,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             held_sign: None,
+            held_piece: None,
             track: None,
             silent: None,
             players: vec![],

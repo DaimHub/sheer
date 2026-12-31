@@ -470,6 +470,21 @@ one of them at most). `core/layout.rs` places them.
   bar looks like in the meantime, or a wide island would jump to and fro.
 - Out in a corner of the screen a click means the island next to it.
 
+## What stands beside the clock
+
+The island of the date has what goes on, and after a line what always stands there: a list of pieces (`Piece` in `core/config.rs`, `date.order`), each
+a sign, the weather, the clock or a button that somebody has put there. `views/pieces.rs` draws them one after the other. The status bar has the signs among
+them as one of its own, in the same order, but not their looks.
+
+- One with nothing to tell, such as a microphone nobody listens to, is left out for as long as that lasts and keeps its place in the list. What the
+  list of an older version does not have goes to where it is at first (`Status::repair`).
+- Signs that open the quick settings share one click. A button between two of them parts them, and so does a panel of its own for each.
+- What draws them measures them too, so nobody else has to know how wide one of them is. `bar::stands` writes down where they are for whoever wants to
+  drag one, and it goes to the place its middle would be nearest to (`pieces::put`). While it is held it lies above the others and has nothing to do with the row.
+- The buttons are the tiles of the quick settings (`quick::button`) and do the same. What a tile shows is looked up only while somebody can see it, which for one
+  on the bar is always (`App::watch`). Windows tells by itself when the night light changes (`platform/night.rs`).
+- With nothing changed it is drawn as it was before anything could be, to the pixel.
+
 ## An upright bar
 
 At the left or the right edge the bar is as narrow as it is high elsewhere, and its rows stand below each other. There is one translator for this,

@@ -187,28 +187,25 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.start_sign",
             "bar.start_colour",
         ],
-        Page::Islands => &[
-            "bar.order",
-            "bar.left",
-            "bar.right",
-            "bar.meters",
-            "bar.disk",
-            "bar.drive",
-            "bar.adapter",
-            "bar.bits",
-            "bar.gpu",
-            "bar.card",
-            "bar.desktops",
-            "bar.tray_arrow",
+        Page::Islands => &["bar.order", "bar.left", "bar.right", "bar.meters", "bar.disk", "bar.drive", "bar.adapter", "bar.bits", "bar.gpu", "bar.card", "bar.desktops", "bar.tray_arrow"],
+        Page::Date => &[
+            "date.order",
+            "date.hidden",
+            "date.devices",
+            "date.keyboard",
+            "date.size",
+            "date.space",
+            "date.colour",
+            "date.plates",
+            "date.click",
+            "date.network_name",
+            "date.volume_percent",
+            "date.battery_percent",
+            "date.keyboard_pill",
             "date.seconds",
             "date.date",
             "date.two_lines",
             "date.calendar",
-            "date.hidden",
-            "date.battery_percent",
-            "date.devices",
-            "date.keyboard",
-            "date.keyboard_pill",
             "pill.at_rest",
             "pill.brightness",
             "pill.changes",
@@ -348,6 +345,7 @@ pub(super) fn rows(l: &mut List, p: Page) {
         Page::Look => look(l),
         Page::Bar => bar(l),
         Page::Islands => islands(l),
+        Page::Date => date(l),
         Page::Apps => apps(l),
         Page::Top => top(l),
         Page::Home => home(l),
@@ -780,8 +778,6 @@ fn islands(l: &mut List) {
         c.bar.tray_arrow ^= true;
         c.bar.place_tray();
     });
-    date(l);
-    beside_the_date(l);
 }
 /// Where one island is on the bar, and what it shows.
 fn island(l: &mut List, i: Island) {
@@ -806,6 +802,7 @@ fn island(l: &mut List, i: Island) {
         return;
     }
     match i {
+        Island::Status => l.button(tr("What is on this island"), "", tr("Choose"), Act::Open(What::Settings(Page::Date))),
         Island::Disk => {
             l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             // Known since the island measures them.
@@ -860,16 +857,49 @@ fn island(l: &mut List, i: Island) {
     }
 }
 
-/// What the island of the date is made of.
+/// What the island of the date is made of, and how that looks.
 fn date(l: &mut List) {
     let (st, cfg) = (l.ui.st, &l.ui.st.cfg);
-    l.section(island_name(Island::Status));
-    let symbol = |l: &mut List, name: &str, s: Symbol| {
-        let on = cfg.date.shows(s);
-        l.switch(name, "", on, Act::Set(Rc::new(move |c| c.date.show(s, !on))));
-    };
+    l.section(tr("What is on this island"));
+    let there: Vec<Piece> = cfg.date.order.iter().copied().filter(|p| pieces::useful(st, *p)).collect();
+    for (i, p) in there.iter().enumerate() {
+        piece(l, *p, i.checked_sub(1).map(|b| there[b]), there.get(i + 1).copied());
+    }
+    if (&cfg.date.order[..], &cfg.date.hidden[..]) != (&Piece::OWN[..], &[]) {
+        let first = |c: &mut Config| (c.date.order, c.date.hidden) = (Piece::OWN.into(), vec![]);
+        l.button(tr("As it was at first"), "", tr("Put back"), Act::Set(Rc::new(first)));
+    }
+    l.note(tr("While this page is open you can drag the signs on the island to arrange them."));
+    buttons(l);
+    l.section(tr("Appearance"));
+    let part_of = |v: f32, (least, most): (f32, f32)| (v - least) / (most - least);
+    l.slider(tr("Size"), "", part_of(cfg.date.size, Status::SIZE), &against(cfg.date.size / 100.0), Slide::PieceSize);
+    l.slider(tr("Space between the signs"), "", part_of(cfg.date.space, Status::SPACE), &against(cfg.date.space / 100.0), Slide::PieceSpace);
+    if st.contrast.is_none() {
+        let accent = (cfg.look.accent != Look::NEUTRAL).then_some((Look::ACCENT, l.ui.c.accent, "", tr("Accent")));
+        let known = [("", l.ui.c.text, "", tr("Like the text")), (Look::EACH, l.ui.c.track, "", tr("One for each sign"))];
+        let all: Vec<_> = known.into_iter().chain(accent).chain(hue::ALL.iter().map(|h| hex(h))).collect();
+        swatches(l, tr("Colour of the signs"), "", &all, &cfg.date.colour, |c| &mut c.date.colour);
+    }
+    l.toggle(tr("Round buttons behind the signs"), "", cfg.date.plates, |c| c.date.plates ^= true);
+    l.section(tr("Network, sound and battery"));
+    l.pick(tr("A click on a sign opens"), "", picks!(cfg.date.click, date.click; tr("Quick settings") => Opens::Quick, tr("Its own panel") => Opens::Own));
+    if !st.edge().upright() {
+        l.toggle(tr("Name of the network"), "", cfg.date.network_name, |c| c.date.network_name ^= true);
+    }
+    l.toggle(tr("Volume percentage"), "", cfg.date.volume_percent, |c| c.date.volume_percent ^= true);
+    if st.battery.is_some() {
+        l.pick(
+            tr("Battery percentage"),
+            &tr("Low is {} or less").replace("{}", &smooth_core::i18n::percent(Status::LOW)),
+            picks!(cfg.date.battery_percent, date.battery_percent; tr("Always") => Percentage::Always, tr("When low") => Percentage::Low, tr("Never") => Percentage::Never),
+        );
+    }
+    if !pieces::opens_quick(st) {
+        l.note(tr("Right-click the bar to open the quick settings."));
+    }
+    l.section(tr("Language and time"));
     let clock = cfg.date.shows(Symbol::Clock);
-    symbol(l, tr("Clock"), Symbol::Clock);
     if clock {
         l.toggle(tr("Show seconds"), "", cfg.date.seconds, |c| c.date.seconds ^= true);
     }
@@ -880,36 +910,68 @@ fn date(l: &mut List) {
         l.toggle(tr("Date below the time"), "", cfg.date.two_lines, |c| c.date.two_lines ^= true);
     }
     l.pick(tr("A click on the clock opens"), "", picks!(cfg.date.calendar, date.calendar; tr("Home") => false, tr("Calendar") => true));
-    if cfg.weather.town.is_some() {
-        symbol(l, tr("Weather"), Symbol::Weather);
-    }
-    symbol(l, tr("Network"), Symbol::Network);
-    symbol(l, tr("Sound"), Symbol::Sound);
-    if st.battery.is_some() {
-        symbol(l, tr("Battery"), Symbol::Battery);
-        if cfg.date.shows(Symbol::Battery) {
-            l.pick(
-                tr("Battery percentage"),
-                &tr("Low is {} or less").replace("{}", &smooth_core::i18n::percent(Status::LOW)),
-                picks!(cfg.date.battery_percent, date.battery_percent; tr("Always") => Percentage::Always, tr("When low") => Percentage::Low, tr("Never") => Percentage::Never),
-            );
-        }
-    }
-    if st.net.bluetooth.is_some() {
-        l.toggle(tr("Batteries of devices"), tr("A small ring for each one that is connected over Bluetooth"), cfg.date.devices, |c| c.date.devices ^= true);
-    }
-    symbol(l, tr("Microphone in use"), Symbol::Microphone);
-    symbol(l, tr("Camera in use"), Symbol::Camera);
-    l.pick(
-        tr("Keyboard language"),
-        tr("Automatic: when there is more than one"),
-        picks!(cfg.date.keyboard, date.keyboard; tr("Automatic") => smooth_core::config::Shows::Auto, tr("Always") => smooth_core::config::Shows::Always, tr("Never") => smooth_core::config::Shows::Never),
-    );
-    if cfg.date.keyboard != smooth_core::config::Shows::Never {
+    use smooth_core::config::Shows;
+    if cfg.date.wants(Piece::Keyboard) {
+        l.pick(tr("Keyboard language"), tr("Automatic: when there is more than one"), picks!(cfg.date.keyboard, date.keyboard; tr("Automatic") => Shows::Auto, tr("Always") => Shows::Always));
         l.toggle(tr("Say when it changes"), tr("For a moment, when the language changes"), cfg.date.keyboard_pill, |c| c.date.keyboard_pill ^= true);
     }
-    if !super::super::bar::opens_quick(st) {
-        l.note(tr("Right-click the bar to open the quick settings."));
+    beside_the_date(l);
+}
+/// Something on that island: whether it is there, and its place among the others. `before` and `after`: its neighbours.
+fn piece(l: &mut List, p: Piece, before: Option<Piece>, after: Option<Piece>) {
+    let (st, name) = (l.ui.st, pieces::name(p));
+    let cfg = &st.cfg.date;
+    // The date has a choice of its own, and stands in the same place.
+    let clock = p == Piece::Clock;
+    let on = if clock { cfg.shows(Symbol::Clock) } else { cfg.wants(p) };
+    let sub = if p == Piece::Devices { tr("A small ring for each one that is connected over Bluetooth") } else { "" };
+    l.sign = Some(pieces::glyph(st, p));
+    let Some(r) = l.card(name, sub, 120.0) else { return };
+    let turn = move |c: &mut Config| if clock { c.date.show(Symbol::Clock, !on) } else { c.date.bring(p, !on) };
+    l.ui.toggle(r.inset(5.0, 4.0), ROW_PAD - 5.0, ROW_CORNER + 3.0, on, name, Act::Set(Rc::new(turn)));
+    let mut a = rect(r.right() - ROW_PAD - 122.0, r.cy() - 16.0, 68.0, 32.0);
+    for (other, glyph, label) in [(before, g::UP, tr("Move up")), (after, g::DOWN, tr("Move down"))] {
+        let b = a.cut_left(34.0).center(32.0, 32.0);
+        if let Some(other) = other {
+            l.ui.icon_button(b, glyph, label, Act::Set(Rc::new(move |c| c.date.swap(p, other)))).detail = name.into();
+        }
+    }
+}
+/// What else can be put there, all of it side by side. What is on the island is lit.
+fn buttons(l: &mut List) {
+    const COLS: usize = 3;
+    const HIGH: f32 = 38.0;
+    const GAP: f32 = 8.0;
+    /// The smallest letters.
+    const LEAST: f32 = 10.5;
+    let st = l.ui.st;
+    l.section(tr("More buttons"));
+    let all: Vec<Piece> = Piece::buttons().filter(|p| pieces::useful(st, *p)).collect();
+    // Whoever looks for one of them finds all of them.
+    let names = all.iter().map(|p| pieces::name(*p)).collect::<Vec<_>>().join(" ");
+    let Some(r) = l.place(all.len().div_ceil(COLS) as f32 * (HIGH + GAP) + 16.0, tr("More buttons"), &names) else { return };
+    let mut a = r.inset(12.0, 12.0);
+    for row in all.chunks(COLS) {
+        for (p, r) in row.iter().copied().zip(a.cut_top(HIGH).columns(COLS, GAP)) {
+            let (c, name, on) = (l.ui.c, pieces::name(p), st.cfg.date.wants(p));
+            let v = l.ui.turns(("button", name), on);
+            l.ui.plate(r, 12.0, c.track.alpha(c.track.a * (1.0 - v)));
+            if v > 0.0 {
+                l.ui.chosen(r, 12.0, 0.24 * v);
+            }
+            let mut q = r.inset(12.0, 0.0);
+            l.ui.p.icon(pieces::glyph(st, p), q.cut_left(18.0), 15.0, c.dim.mix(c.accent, v));
+            q.cut_left(9.0);
+            // Some languages need a little more room, and that one is long in most of them.
+            let size = |ui: &Ui, s: &str| 12.5 * (q.w - 1.0) / ui.p.measure(s, 12.5, 400);
+            let words = if p == Piece::Off && size(l.ui, name) < 12.5 { tr("Shut down") } else { name };
+            let fits = size(l.ui, words);
+            l.ui.text(words, q, fits.clamp(LEAST, 12.5), 400, c.text);
+            let s = l.ui.spot(r, name, 12.0, Act::Set(Rc::new(move |c| c.date.bring(p, !on))));
+            (s.role, s.detail) = (Role::Toggle(on), tr("More buttons").into());
+            s.tip = (fits < LEAST || words != name).then(|| name.into());
+        }
+        a.cut_top(GAP);
     }
 }
 /// What it tells besides.
@@ -1028,9 +1090,12 @@ fn transparency(l: &mut List, name: &str, tint: f32, s: Slide) {
 
 fn home(l: &mut List) {
     let (st, cfg) = (l.ui.st, &l.ui.st.cfg);
-    // With the date only up there, the house is where somebody has put it.
-    let house = !st.date_above() || cfg.status.side(Sign::Home).is_some();
+    // With the date only up there, the house is where somebody has put it. Beside the date it can be hidden.
+    let (above, below) = (st.has_top() && cfg.status.side(Sign::Home).is_some(), !st.date_above());
+    let hidden = below && !cfg.date.wants(Piece::Home) && !above;
+    let house = above || below && !hidden;
     let way = match (house, st.keys_for(Does::Notifications)) {
+        (false, keys) if hidden => keys.into_iter().chain([tr("Its house is hidden").into()]).collect::<Vec<_>>().join(" · "),
         (true, Some(k)) => tr("With the house beside the date, or with {}").replace("{}", &k),
         (true, None) => tr("With the house beside the date").into(),
         (false, Some(k)) => tr("With {}. Its house is not on the status bar").replace("{}", &k),

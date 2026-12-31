@@ -55,11 +55,18 @@ no room. The meters come in full, compact or as a number alone, and in their pan
 click goes to one of them, the wheel to the next, and a right click adds or closes one.
 
 **The date tells what goes on.** On its island the music, a timer, a download or a message comes in front of
-the time. *Home* is a small house on it that is always there, or a bell with the number of new notifications of Windows. The part with the
-sound opens the sound, with a switch to mute it. The clock can have seconds, the date comes in three forms, beside or below the time, and each of the signs can be left out. The
+the time. *Home* is a small house on it, or a bell with the number of new notifications of Windows. The part with the
+sound opens the sound, with a switch to mute it. The clock can have seconds, and the date comes in three forms, beside or below the time. The
 language of the keyboard stands there as soon as there is more than one, and small rings can show the batteries of what is connected over Bluetooth.
 
-**Music.** While something plays its title is on the island of the date, for as long as you like: *Settings → Islands* switches it off, or one player alone. Point at it
+**What stands beside the clock** is up to you, under *Settings → Clock and status* or with a right click on any of it. The house, the weather, the
+language, the network, the sound, the battery and the clock itself can each be left out, and stand in any order. While that page is open they can be
+dragged on the island itself. Buttons can join them: every tile of the quick settings, such as Bluetooth, the VPN or a screenshot, the copies, the notes, the settings,
+the lock and the way to shut down. One that is switched on lights up. A click on the network, the sound or the battery opens the quick settings, or its own page of
+them. All of this has a size, a space between two of them and a colour of its own, and round buttons behind it if you like; the volume can be
+there in per cent, and the network with its name. Without the house, *Home* still opens with <kbd>Win</kbd>+<kbd>N</kbd>.
+
+**Music.** While something plays its title is on the island of the date, for as long as you like: *Settings → Clock and status* switches it off, or one player alone. Point at it
 for the keys. A thin line can show how far the song is, a click can open the player alone instead of all of *Home*, and the words of the song can
 run along, line by line, with all of them in *Home*, where a click jumps to a line. The words come from [LRCLIB](https://lrclib.net), which is told the title
 and the artist, so they are off until you switch them on.

@@ -12,7 +12,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_compose::reading::starts_rtl;
-use smooth_core::config::{AltTab, Bar, General, Island, Look, Scrolling, StatusBar, TilesCfg, TrayDrop, Wheel};
+use smooth_core::config::{AltTab, Bar, General, Island, Look, Piece, Scrolling, Status, StatusBar, TilesCfg, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
 use smooth_core::i18n::{plural, tr};
@@ -55,6 +55,8 @@ pub enum Grab {
     App(String, isize),
     /// A sign being moved along the status bar.
     Sign(Sign),
+    /// The same on the island of the date, and how far from its middle it is held.
+    Piece(Piece, f32),
     /// A tile of Start, and its picture once it moves.
     Start {
         win: isize,
@@ -280,6 +282,20 @@ impl App {
                         self.dirty |= topic::TRAY;
                         self.drag_tray();
                     }
+                    // While the settings are at what is on that island, all of it can be moved by itself.
+                    (Slot::Bar(Island::Status), None) if far > ISLAND_DRAG && self.page() == Some(Page::Date) && self.piece_at(n, along((*px, *py))).is_some() => {
+                        let (place, from) = (*place, along((*px, *py)));
+                        let Some((p, grip)) = self.piece_at(n, from) else { return };
+                        self.hide_tip();
+                        if self.soft {
+                            self.close(false);
+                        }
+                        self.squeeze(n, Slot::Bar(Island::Status), false);
+                        self.feel(n, Slot::Bar(Island::Status), place, None);
+                        self.point(n, None);
+                        self.grab = Grab::Piece(p, grip);
+                        self.drag_piece(n, p, grip, at);
+                    }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && self.can_drag(n, *i) => {
                         let (i, place, from) = (*i, *place, along((*px, *py)));
                         self.squeeze(n, Slot::Bar(i), false);
@@ -339,6 +355,10 @@ impl App {
             Grab::Sign(s) => {
                 let s = *s;
                 self.drag_sign(n, s, x);
+            }
+            Grab::Piece(p, grip) => {
+                let (p, grip) = (*p, *grip);
+                self.drag_piece(n, p, grip, at);
             }
             Grab::Window | Grab::Sheet { .. } | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
@@ -941,6 +961,8 @@ impl App {
                         }
                         let act = match (&spot.alt, slot) {
                             (Act::None, _) if self.on_bar(n, slot) => Act::Open(What::Menu(Menu::Bar)),
+                            // Several signs share a click there, but the menu is about one of them.
+                            (Act::Open(What::Menu(Menu::Piece(None))), _) => Act::Open(What::Menu(Menu::Piece(self.piece_at(n, self.screens[n].edge.turn((x, y)).0).map(|p| p.0)))),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = smooth_platform::tray::owner_pid(icon);
@@ -981,6 +1003,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Sign(..) => self.drop_sign(),
+            Grab::Piece(..) => self.drop_piece(),
             Grab::Window => self.drop_window(),
             Grab::Sheet { going: true, .. } => self.sheet_stays(),
             Grab::Tray => self.drop_tray(false),
@@ -1020,6 +1043,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Sign(..) => self.drop_sign(),
+            Grab::Piece(..) => self.drop_piece(),
             Grab::Window => {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
@@ -1083,6 +1107,8 @@ impl App {
             Slide::TopTint => self.set(|c| c.status.tint = through(v)),
             Slide::IslesTint => self.set(|c| c.status.isles_tint = through(v)),
             Slide::TopHeight => self.set(|c| c.status.height = (StatusBar::HEIGHT_MIN + (StatusBar::HEIGHT_MAX - StatusBar::HEIGHT_MIN) * v).round()),
+            Slide::PieceSize => self.set(|c| c.date.size = Status::size_at(v)),
+            Slide::PieceSpace => self.set(|c| c.date.space = Status::space_at(v)),
             Slide::Distance => self.set(|c| c.bar.distance = (Bar::DISTANCE_MAX * v).round()),
             // The slider itself would be another one in the middle of being dragged.
             Slide::Size => {
@@ -1235,7 +1261,42 @@ impl App {
         self.st.held_sign = None;
         (0..self.screens.len()).for_each(|n| self.paint_top(n));
     }
+    /// A place along the bar as the island of the date sees it: how far from its beginning, and how long it is.
+    fn on_date(&self, n: usize, at: f32) -> Option<(f32, f32)> {
+        let s = &self.screens[n];
+        // A panel can be there instead.
+        let r = s.island(Island::Status).filter(|_| self.is_island(n, Slot::Bar(Island::Status)))?;
+        let ((from, _), (len, _)) = (s.edge.turn((r.x, r.y)), s.edge.turn((r.w, r.h)));
+        Some((if crate::layout::mirrored(&self.st) { from + len - at } else { at - from }, len))
+    }
+    /// What is there on that island, and how far from the middle of it.
+    fn piece_at(&self, n: usize, at: f32) -> Option<(Piece, f32)> {
+        let x = self.on_date(n, at)?.0;
+        let all = crate::views::bar::stands(&self.st, &self.gfx.shared, self.screens[n].ctx);
+        crate::views::pieces::at(&all, x).map(|(p, from, to)| (p, x - (from + to) / 2.0))
+    }
+    /// It follows the pointer, and the others make room where it would go.
+    fn drag_piece(&mut self, n: usize, p: Piece, grip: f32, at: f32) {
+        let (Some((x, len)), ctx) = (self.on_date(n, at), self.screens[n].ctx) else { return };
+        let all = crate::views::bar::stands(&self.st, &self.gfx.shared, ctx);
+        let Some(half) = all.iter().find(|s| s.0 == p).map(|s| (s.2 - s.1) / 2.0 + 4.0) else { return self.drop_piece() };
+        let x = (x - grip).between(half, len - half);
+        self.st.held_piece = Some((p, ctx.monitor, len - x));
+        match crate::views::pieces::put(&all, p, x) {
+            Some((beside, after)) => self.set(|c| c.date.move_to(p, beside, after)),
+            None => self.paint_date(n),
+        }
+    }
+    fn drop_piece(&mut self) {
+        self.st.held_piece = None;
+        (0..self.screens.len()).for_each(|n| self.paint_date(n));
+    }
     /// Only that, and at once.
+    fn paint_date(&mut self, n: usize) {
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Status), |cx, s| s.repaint(cx));
+        self.go_on();
+    }
+    /// The same for the status bar.
     fn paint_top(&mut self, n: usize) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Top, |cx, s| s.repaint(cx));
         self.go_on();
@@ -1896,7 +1957,7 @@ impl App {
         if let Some((w, slot, p)) = f {
             if let Some(n) = self.index(w) {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
-                self.focus_name = self.screens[n].spot(slot, p).map(|s| s.0.label.clone()).unwrap_or_default();
+                (self.focus_name, self.focus_at) = self.screens[n].spot(slot, p).map(|s| (s.0.label.clone(), s.0.r)).unwrap_or_default();
             }
         }
         crate::uia::focused(self);
@@ -1935,6 +1996,8 @@ impl App {
             Slide::Distance => 1.0 / Bar::DISTANCE_MAX,
             Slide::Recent => 1.0 / Bar::RECENT_MAX as f32,
             Slide::Size => 5.0 / (General::SIZE_MAX - General::SIZE_MIN),
+            Slide::PieceSize => 5.0 / (Status::SIZE.1 - Status::SIZE.0),
+            Slide::PieceSpace => 10.0 / (Status::SPACE.1 - Status::SPACE.0),
             _ => 0.05,
         };
         self.slide_to(&s, if more != self.leftward(&s) { v + by } else { v - by }.clamp(0.0, 1.0));
@@ -1970,8 +2033,11 @@ impl App {
                 }
             }
         } else if let Some((w, slot, p)) = self.focus {
-            let there = self.index(w).is_some_and(|n| self.screens[n].spot(slot, p).is_some());
-            self.show_focus(there.then_some((w, slot, p)));
+            // The keyboard stays on the same thing when others have come before it, or gone. Once that has gone itself, it is on what is there
+            // instead.
+            let page = self.index(w).and_then(|n| self.screens[n].surface(slot)).map(|s| &s.page);
+            let now = page.and_then(|q| q.by_now(p, &self.focus_name, self.focus_at).or(q.spot(p).map(|_| p)));
+            self.show_focus(now.map(|p| (w, slot, p)));
         }
         if let (Some((w, x, y)), Grab::None) = (self.pointer, &self.grab) {
             if let Some(n) = self.index(w) {

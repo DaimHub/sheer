@@ -1,7 +1,7 @@
 //! The status bar along the top of the screen: what is on it is up to the user, as is how it looks.
 use crate::state::{Act, Menu, OnDiscord, OnMail, OnPhone, State, What};
 use crate::ui::{bytes, draw_sprite, g, Ctx, Ui};
-use crate::views::{bar, bar::Flow, marks};
+use crate::views::{bar, bar::Flow, marks, pieces};
 use smooth_compose::painter::Shared;
 use smooth_core::color::Palette;
 use smooth_core::config::{Bar, DiskShows, Island, Isles};
@@ -45,7 +45,7 @@ fn lane(st: &State) -> (f32, f32) {
 }
 fn flow<'u, 'a, 'p>(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, st: &State, c: Palette, (x, y): (f32, f32)) -> Flow<'u, 'a, 'p> {
     let (top, h) = lane(st);
-    Flow { ui, sh, c, x, y: y + top, h, down: false, k: size(st), air: if has_isles(st) { PART } else { bar::PART } }
+    Flow { ui, sh, c, x, y: y + top, h, down: false, k: size(st), air: if has_isles(st) { PART } else { bar::PART }, own: false, log: None }
 }
 fn ends(st: &State, ctx: Ctx) -> (f32, f32) {
     let end = if has_isles(st) { air(st) + 2.0 + AIR } else { END };
@@ -372,11 +372,7 @@ fn draw_sign(f: &mut Flow, st: &State, ctx: Ctx, sign: Sign, room: f32) {
         }
         Sign::Home => bar::way_home(f, st, None),
         Sign::Weather => bar::weather(f, st),
-        Sign::Quick => {
-            bar::language(f, st);
-            bar::devices(f, st);
-            bar::quick(f, st);
-        }
+        Sign::Quick => pieces::above(f, st),
         Sign::Clock => bar::clock(f, st, true),
     }
 }

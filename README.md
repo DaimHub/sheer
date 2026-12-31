@@ -39,7 +39,8 @@ It needs Windows 11, on x64 or ARM64. When there is a new version the bar says s
 **The bar** has an island for each thing: your apps, the date with whatever goes on, the weather, the processor, the memory, the
 graphics card, the disks, the network, your virtual desktops. It is at the bottom, at the top or upright at a side, and everything on it can be dragged to another place, in the middle or
 at one of its ends. It hides by itself if you like. Panels grow out of the island you click, on the screen where you click it. Apps show their badges, take
-files that are dropped on them, and can have an icon for every window.
+files that are dropped on them, and can have an icon for every window. What stands beside the clock, in which order and how it looks is up to you, with buttons for
+whatever you use most.
 
 **A status bar** along the top of the screen, if you want one: the app in front at the left, the signs and the time at the
 right, with a glass of its own and islands behind the signs or none.

@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine, Piece};
 use smooth_core::every::{Every, Round, Unit};
 use smooth_core::i18n::{capital, tr};
 use smooth_core::jumps;
@@ -172,6 +172,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Piece(p) => {
+            let away = |p: Piece| i(g::HIDE, tr("Hide from the bar"), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.date.bring(p, false))));
+            let mut v: Vec<_> = p.map(away).into_iter().collect();
+            v.extend([i(g::CLOCK, tr("What is on this island"), Act::Open(What::Settings(Page::Date))), None]);
+            v.extend(items(st, ctx, &Menu::Bar));
+            v
+        }
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
@@ -184,7 +191,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if st.has_top() {
                 v.push(i(g::WINDOW, tr("What is on the status bar"), Act::Open(What::Settings(Page::Top))));
             }
-            if !super::bar::opens_quick(st) {
+            if !super::pieces::opens_quick(st) {
                 v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
             }
             v.extend([

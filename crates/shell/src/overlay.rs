@@ -626,6 +626,7 @@ impl Overlay {
 
     /// Make the glass anew. `wall`: a blurred picture of the wallpaper, for glass that is made of that.
     pub fn restyle(&mut self, st: &State, motion: Motion, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        let motion = self.pace(motion);
         let kinds = [false, true].map(|top| st.glass_kind(top));
         let wall = match wall.filter(|_| kinds.contains(&Kind::Wallpaper)) {
             Some(b) => {
@@ -887,6 +888,7 @@ impl Overlay {
 
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u64) -> Result<()> {
+        let motion = self.pace(motion);
         let (sh, edge, here) = (self.gfx.shared.clone(), self.edge, self.m.id);
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == here);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
@@ -1448,9 +1450,13 @@ impl Overlay {
         }
         out
     }
+    /// Once the window is gone nobody sees how anything gets to its place. It is there at once, also for when the bar comes back.
+    fn pace(&self, motion: Motion) -> Motion {
+        Motion { reduced: motion.reduced || self.out, ..motion }
+    }
     /// Something painted here is on its way.
     pub fn under_way(&self) -> bool {
-        self.side != Side::Gone && self.surfaces().any(|s| s.page.under_way())
+        !self.out && self.surfaces().any(|s| s.page.under_way())
     }
     /// The next picture of it.
     pub fn step(&mut self, st: &State, motion: Motion) -> Result<()> {
@@ -1465,7 +1471,7 @@ impl Overlay {
     }
     /// Do something to a surface that may paint.
     pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens, shelf: &self.shelf };
+        let cx = Cx { gfx: &self.gfx, st, motion: self.pace(motion), ctx: self.ctx, scale: self.scale, lens: &self.lens, shelf: &self.shelf };
         let surface = match s {
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
             s => self.open.get_mut(s),
@@ -1918,6 +1924,7 @@ impl Overlay {
             self.hide_at = None;
             self.out = true;
             win::visible(self.show, false);
+            let _ = self.step(st, self.pace(Motion::default()));
         }
         soon(self.hide_at);
         soon(self.fit(now));

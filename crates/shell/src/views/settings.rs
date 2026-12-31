@@ -2,7 +2,7 @@
 mod pages;
 
 use super::bar::{against, limit, percent, utc};
-use super::{desk, discord, mail, phone};
+use super::{desk, discord, mail, phone, pieces};
 use crate::ask::{Outcome, Who};
 use crate::state::*;
 use crate::ui::*;
@@ -42,6 +42,7 @@ fn page(p: Page) -> (char, &'static str, Color) {
         Page::Look => (g::BRUSH, tr("Appearance"), IRIS),
         Page::Bar => (g::BAR, tr("Place and layout"), SKY),
         Page::Islands => (g::ISLANDS, tr("Islands"), SKY),
+        Page::Date => (g::CLOCK, island_name(Island::Status), SKY),
         Page::Apps => (g::APPS, tr("Apps and windows"), SKY),
         Page::Top => (g::WINDOW, tr("Status bar"), SKY),
         Page::Search => (g::SEARCH, tr("Start and search"), MINT),
@@ -195,6 +196,8 @@ struct List<'u, 'a, 'p> {
     open: Option<f32>,
     /// What the next row says below its title is a warning.
     warn: bool,
+    /// The next row has a sign before its title.
+    sign: Option<char>,
     /// The islands without room on the screen the settings are on, once somebody has asked.
     lost: Option<Vec<Island>>,
     seeks: Option<Seeks>,
@@ -224,7 +227,7 @@ type Pick<'x> = (&'x str, bool, Change);
 
 impl<'u, 'a, 'p> List<'u, 'a, 'p> {
     fn new(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool) -> Self {
-        List { ui, a, dry, cards: vec![], done: 0, open: None, warn: false, lost: None, seeks: None, names: None }
+        List { ui, a, dry, cards: vec![], done: 0, open: None, warn: false, sign: None, lost: None, seeks: None, names: None }
     }
 }
 impl List<'_, '_, '_> {
@@ -332,15 +335,20 @@ impl List<'_, '_, '_> {
     }
     /// `ctl` is how wide the control is. What is too long beside it, in some language, goes on in another line.
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let warn = std::mem::take(&mut self.warn);
+        let (warn, sign) = (std::mem::take(&mut self.warn), self.sign.take());
         if !self.wanted(title, sub) {
             return None;
         }
-        let w = self.a.w - 2.0 * ROW_PAD - ctl - 14.0;
+        let lead = if sign.is_some() { 32.0 } else { 0.0 };
+        let w = self.a.w - 2.0 * ROW_PAD - lead - ctl - 14.0;
         let (name, more) = (self.ui.more(title, w, 13.5), self.ui.more(sub, w, 12.0));
         let r = self.put(name + more + if sub.is_empty() { ROW } else { TWO }, title, sub)?;
         let c = self.ui.c;
-        let q = r.inset(ROW_PAD, 0.0);
+        let mut q = r.inset(ROW_PAD, 0.0);
+        let before = q.cut_left(lead);
+        if let Some(glyph) = sign {
+            self.ui.p.icon(glyph, rect(before.x, r.y, 20.0, r.h), 15.0, c.dim);
+        }
         if sub.is_empty() {
             self.ui.lines(title, rect(q.x, q.y, w, q.h), 13.5, c.text);
         } else {

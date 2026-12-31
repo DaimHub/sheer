@@ -1,4 +1,5 @@
 //! The bar: the islands at rest, and what the one of the date has to say.
+use super::pieces;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -6,7 +7,7 @@ use smooth_compose::Align;
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, Status, Symbol};
+use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Piece, Several, Showing, Status};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::i18n::{capital, comma, pair, plural, span, tr};
 use smooth_core::mail::Place as Folder;
@@ -19,6 +20,7 @@ use smooth_platform::media::{Cmd, Track};
 use smooth_platform::power::Battery;
 use smooth_platform::stats::{Disk, Gpu};
 use smooth_platform::tray::Pace;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 
 pub const H: f32 = 40.0;
@@ -62,15 +64,19 @@ pub struct Flow<'u, 'a, 'p> {
     pub k: f32,
     /// Beside what can be clicked by itself.
     pub air: f32,
+    /// On the island of the date, whose signs have looks of their own.
+    pub own: bool,
+    /// Where the things on that island stand is written down here, if somebody asks.
+    pub log: Option<&'u RefCell<Vec<Stands>>>,
 }
 impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     /// On the bar itself, or to find out how much of it something would take.
     fn new(ui: Option<&'u mut Ui<'a, 'p>>, sh: &'u Shared, c: Palette, h: f32, down: bool) -> Self {
-        Flow { ui, sh, c, x: 0.0, y: 0.0, h, down, k: 1.0, air: PART }
+        Flow { ui, sh, c, x: 0.0, y: 0.0, h, down, k: 1.0, air: if down { 7.0 } else { PART }, own: false, log: None }
     }
     /// The same from the start, only to measure.
-    fn blank(&self) -> Self {
-        Flow { ui: None, x: 0.0, ..*self }
+    pub fn blank(&self) -> Self {
+        Flow { ui: None, x: 0.0, log: None, ..*self }
     }
     fn size(&self) -> (f32, f32) {
         if self.down {
@@ -124,7 +130,7 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         });
     }
     /// How wide that would be, as large as it is given here.
-    fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
+    pub fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.sh.measure(s, size, weight, None).0
     }
     /// What lights up under the pointer, for something in `r`.
@@ -140,15 +146,41 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         let size = size * self.k;
         self.add(size + 2.0, |ui, r| ui.p.icon(glyph, r, size, col));
     }
+    /// What `draw` puts here glides along when its place is another one, and shows little by little when it is new. `still` is the
+    /// point of the island that does not move while the island gets longer or shorter.
+    pub fn glides(&mut self, name: impl std::hash::Hash, still: f32, draw: impl FnOnce(&mut Self)) {
+        let to = self.x;
+        let Some(ui) = &mut self.ui else { return draw(self) };
+        ui.within(name);
+        let off = ui.ease("at", to - still) - (to - still);
+        ui.p.shows = ui.ease_from("new", 0.0, 1.0).clamp(0.0, 1.0);
+        self.x = to + off;
+        draw(self);
+        self.x -= off;
+        self.ui.iter_mut().for_each(|ui| ui.p.shows = 1.0);
+    }
+    /// How large pictures are. On the status bar they stay as they are, whatever size its texts have.
+    fn pics(&self) -> f32 {
+        if self.own {
+            self.k
+        } else {
+            1.0
+        }
+    }
+    /// What is said at rest.
+    pub fn resting(&mut self, words: &str, col: Color) {
+        let size = 13.5 * self.k;
+        let w = self.wide(words, size, 600).min(WORDS * self.k).ceil() + 1.0;
+        self.add(w, |ui, r| ui.text(words, r, size, 600, col));
+    }
 }
 
 /// A part of an island that can be clicked by itself. What `draw` puts on it lies above.
 pub fn chunk<'f>(f: &'f mut Flow, label: &str, detail: String, act: Act, draw: impl FnOnce(&mut Flow)) -> Option<&'f mut Spot> {
     let (from, below) = (f.x, f.ui.as_ref().map_or(0, |ui| ui.out.spots.len()));
-    let air = if f.down { 7.0 } else { f.air };
-    f.gap(air);
+    f.gap(f.air);
     draw(f);
-    f.gap(air);
+    f.gap(f.air);
     let r = f.lit(f.since(from));
     let ui = f.ui.as_mut()?;
     let s = ui.spot(r, label, r.w.min(r.h) / 2.0, act);
@@ -573,37 +605,6 @@ pub fn device_color(percent: u8, c: &Palette) -> Color {
         11..=Status::LOW => c.warn,
         _ => c.dim,
     }
-}
-
-/// The symbols that open the quick settings, from left to right.
-fn symbols(st: &State) -> Vec<Symbol> {
-    let all = [
-        (Symbol::Microphone, !st.in_use.microphone.is_empty()),
-        (Symbol::Camera, !st.in_use.camera.is_empty()),
-        (Symbol::Network, true),
-        (Symbol::Sound, true),
-        (Symbol::Battery, st.battery.is_some()),
-    ];
-    all.into_iter().filter(|(s, there)| *there && st.cfg.date.shows(*s)).map(|(s, _)| s).collect()
-}
-/// Is there always one of them to click on? What is only in use now and then does not count.
-pub fn opens_quick(st: &State) -> bool {
-    symbols(st).iter().any(|s| !matches!(s, Symbol::Microphone | Symbol::Camera))
-}
-/// What they say, in words.
-pub fn status(st: &State) -> Vec<String> {
-    let words = |s: &Symbol| match s {
-        Symbol::Microphone => Some(tr("{} is listening").replace("{}", &st.app_name(st.in_use.microphone.first()?))),
-        Symbol::Camera => Some(pair(tr("Camera in use"), st.app_name(st.in_use.camera.first()?))),
-        Symbol::Network if st.net.flight => Some([tr("Airplane mode"), &st.net.name].join(" ").trim_end().to_string()),
-        Symbol::Network if st.net.name.is_empty() => Some(tr("Not connected").to_string()),
-        Symbol::Network => Some(st.net.name.clone()),
-        Symbol::Sound if st.sound.muted => Some(tr("Muted").to_string()),
-        Symbol::Sound => Some(format!("{} {}", tr("Volume"), percent(st.sound.volume))),
-        Symbol::Battery => st.battery.as_ref().map(|b| smooth_core::i18n::percent(b.percent) + comma() + &super::quick::battery(b)),
-        _ => None,
-    };
-    symbols(st).iter().filter_map(words).collect()
 }
 
 /// The pinned icons, and how many of them a screen has room for. Without the arrow one place is for the number of the others.
@@ -1320,8 +1321,9 @@ fn date(f: &mut Flow, st: &State, ctx: Ctx) {
         return message(f, st);
     }
     // The rest can be on the status bar alone. Without anything that goes on there is no such island then.
-    let (idle, above) = (live == Live::Idle, ctx.top && st.date_above());
-    if idle && above {
+    let idle = live == Live::Idle;
+    let always_there = !(ctx.top && st.date_above()) && has_always(st, idle && !f.down);
+    if idle && !always_there {
         return;
     }
     f.gap(END);
@@ -1331,38 +1333,50 @@ fn date(f: &mut Flow, st: &State, ctx: Ctx) {
         let others = 2.0 * END + always_wide(f, st, ctx, &live);
         tells(f, st, ctx, &live, others);
     }
-    if !above {
+    if always_there {
         if !idle {
             let (w, h) = if f.down { (16.0, 1.0) } else { (1.0, 16.0) };
             f.add(1.0, |ui, r| ui.p.fill(r.center(w, h), 0.0, c.line));
+            f.gap(pieces::off_line(st));
         }
         always(f, st, idle);
     }
     f.gap(END);
 }
-/// The way to Home, the weather, what the keyboard types, the devices, the signs and the time.
+/// Is there anything of what `always` shows? Somebody may have hidden all of it. `words`: there is room for some.
+fn has_always(st: &State, words: bool) -> bool {
+    words && resting(st).is_some() || !pieces::all(st).is_empty()
+}
+/// The way to Home, the weather, what the keyboard types, the devices, the signs, buttons and the time, in the order and with
+/// the looks that somebody has given them.
 fn always(f: &mut Flow, st: &State, idle: bool) {
     let words = if idle && !f.down { resting(st) } else { None };
-    way_home(f, st, words);
-    if st.cfg.date.shows(Symbol::Weather) {
-        weather(f, st);
-    }
-    language(f, st);
-    devices(f, st);
-    quick(f, st);
-    clock(f, st, st.cfg.date.shows(Symbol::Clock));
+    let (k, air) = (f.k, f.air);
+    (f.k, f.own) = (st.cfg.date.size / 100.0, true);
+    f.air *= st.cfg.date.space / 100.0;
+    pieces::stand(f, st, &pieces::all(st), words.as_deref());
+    (f.k, f.air, f.own) = (k, air, false);
+}
+/// Something on the island of the date, and where it begins and ends there.
+pub type Stands = (Piece, f32, f32);
+/// Where all that stands, from the beginning of the island on.
+pub fn stands(st: &State, sh: &Shared, ctx: Ctx) -> Vec<Stands> {
+    let (log, down) = (RefCell::default(), st.edge().upright());
+    let h = if down { H } else { status_height(st, ctx.monitor) };
+    date(&mut Flow { log: Some(&log), ..Flow::new(None, sh, st.pal, h, down) }, st, ctx);
+    log.into_inner()
 }
 /// How much of the island all that takes, with the line before it.
 fn always_wide(f: &Flow, st: &State, ctx: Ctx, live: &Live) -> f32 {
-    if ctx.top && st.date_above() {
+    if ctx.top && st.date_above() || !has_always(st, *live == Live::Idle) {
         return 0.0;
     }
     let mut f = f.blank();
     always(&mut f, st, *live == Live::Idle);
-    f.x + 1.0
+    f.x + 1.0 + pieces::off_line(st)
 }
-pub fn way_home(f: &mut Flow, st: &State, words: Option<String>) {
-    let (c, n) = (f.c, st.unread());
+pub fn way_home(f: &mut Flow, st: &State, words: Option<&str>) {
+    let (c, n, tone) = (f.c, st.unread(), pieces::tone(f, st, Piece::Home));
     let about = if n > 0 { plural(n as u64, "notification", "notifications") } else { String::new() };
     chunk(f, tr("Home"), about, Act::Toggle(What::Home), |f| {
         if n > 0 {
@@ -1370,12 +1384,11 @@ pub fn way_home(f: &mut Flow, st: &State, words: Option<String>) {
             f.step(5.0);
             f.text(&super::mail::count(n), 13.0, 600, c.text);
         } else {
-            f.icon(g::HOME, 14.5, c.text);
+            f.icon(g::HOME, 14.5, tone);
         }
         if let Some(words) = words {
             f.gap(9.0);
-            let w = f.wide(&words, 13.5, 600).min(WORDS).ceil() + 1.0;
-            f.add(w, |ui, r| ui.text(&words, r, 13.5, 600, c.text));
+            f.resting(words, c.text);
         }
     });
 }
@@ -1383,7 +1396,8 @@ pub fn weather(f: &mut Flow, st: &State) {
     let c = f.c;
     let Some(w) = &st.weather else { return };
     chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), |f| {
-        f.add(18.0, |ui, r| crate::ui::weather(ui.p, &ui.c, w.sky, w.day, r.center(18.0, 18.0)));
+        let side = 18.0 * f.pics();
+        f.add(side, |ui, r| crate::ui::weather(ui.p, &ui.c, w.sky, w.day, r.center(side, side)));
         f.step(5.0);
         f.text(&degrees(st, w.temp), 13.0, 600, c.text);
     });
@@ -1412,50 +1426,12 @@ pub fn devices(f: &mut Flow, st: &State) {
     let s = chunk(f, "Bluetooth", words.join(comma()), Act::Toggle(What::Quick(Quick::Bluetooth)), |f| {
         for (n, (d, v)) in all.iter().enumerate() {
             f.gap(if n > 0 { 7.0 } else { 0.0 });
-            f.add(20.0, |ui, r| {
+            let k = f.pics();
+            f.add(20.0 * k, |ui, r| {
                 let col = device_color(*v, &c);
-                ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
-                ui.p.icon(device_glyph(d.kind), r, 9.0, col);
+                ui.p.ring(r.cx(), r.cy(), 9.0 * k, 2.0 * k, *v as f32 / 100.0, col, c.track);
+                ui.p.icon(device_glyph(d.kind), r, 9.0 * k, col);
             });
-        }
-    });
-    if let Some(s) = s {
-        s.tip = Some(words.join(" · "));
-    }
-}
-/// The network, the volume and the battery, and who listens or looks.
-pub fn quick(f: &mut Flow, st: &State) {
-    let (c, shown) = (f.c, symbols(st));
-    if shown.is_empty() {
-        return;
-    }
-    let words = status(st);
-    let s = chunk(f, tr("Quick settings"), words.join(comma()), Act::Toggle(What::Quick(Quick::Main)), |f| {
-        for (n, s) in shown.iter().enumerate() {
-            if n > 0 {
-                f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
-            }
-            match (s, &st.battery) {
-                (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
-                (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
-                // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
-                (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
-                (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
-                (Symbol::Battery, Some(b)) => {
-                    f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
-                    let number = match st.cfg.date.battery_percent {
-                        Percentage::Always => true,
-                        Percentage::Low => b.percent <= Status::LOW && !b.plugged,
-                        Percentage::Never => false,
-                    };
-                    if number {
-                        f.step(3.0);
-                        f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
-                    }
-                }
-                _ => {}
-            }
         }
     });
     if let Some(s) = s {
@@ -1482,10 +1458,13 @@ pub fn clock(f: &mut Flow, st: &State, shown: bool) {
         }
         // Along the top of the screen there is only room for one.
         if cfg.two_lines && !date.is_empty() && f.h >= H {
-            let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
+            // Two of them cannot get much larger.
+            let k = f.k.min(1.15);
+            let (large, small) = (12.5 * k, 11.0 * k);
+            let w = f.wide(&date, small, 400).max(f.wide(&time, large, 600)).max(f.wide(&like, large, 600)).ceil() + 1.0;
             return f.add(w, |ui, r| {
-                ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
-                ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
+                ui.center(&time, rect(r.x, r.cy() - 16.0 * k, r.w, 17.0 * k), large, 600, c.text);
+                ui.center(&date, rect(r.x, r.cy() + k, r.w, 14.0 * k), small, 400, c.dim);
             });
         }
         if !date.is_empty() {
@@ -2396,33 +2375,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_island_says_only_what_it_shows() {
-        let mut st = state();
-        st.sound.volume = 0.4;
-        let says = |st: &State| status(st).join(" · ");
-        assert_eq!(says(&st), "Not connected · Volume 40%");
-        st.battery = Some(Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(125) });
-        assert_eq!(says(&st), "Not connected · Volume 40% · 78%, 2h 5m left");
-        (st.battery, st.sound.muted) = (None, true);
-        assert_eq!(says(&st), "Not connected · Muted");
-        st.net.name = "Lighthouse".into();
-        st.cfg.date.show(Symbol::Sound, false);
-        assert_eq!((says(&st), opens_quick(&st)), ("Lighthouse".into(), true));
-        st.net.flight = true;
-        assert_eq!(says(&st), "Airplane mode Lighthouse");
-        st.cfg.date.show(Symbol::Network, false);
-        st.in_use.microphone = vec!["C:\\Recorder.exe".into()];
-        assert_eq!((symbols(&st), opens_quick(&st)), (vec![Symbol::Microphone], false), "a program that listens does not do so for ever");
-        assert_eq!(says(&st), "Recorder is listening");
-        // With nothing left there is still the way to Home.
-        let sh = fonts();
-        st.cfg.date.date = DateShows::Off;
-        st.cfg.date.hidden = Symbol::ALL.to_vec();
-        let (home, _) = size(&st, &sh, screen(1080.0), Island::Status);
-        st.cfg.date.hidden = vec![];
-        assert!(home > 40.0 && home < size(&st, &sh, screen(1080.0), Island::Status).0);
-    }
     #[test]
     fn a_battery_stands_out_when_something_is_up() {
         let c = state().pal;

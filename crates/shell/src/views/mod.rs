@@ -11,6 +11,7 @@ pub mod marks;
 pub mod memos;
 pub mod menu;
 pub mod phone;
+pub mod pieces;
 pub mod quick;
 pub mod settings;
 pub mod start;
@@ -176,7 +177,7 @@ pub fn topics(st: &State, w: &What) -> u64 {
                 S::Music => MEDIA,
                 S::Home => NOTES,
                 S::Weather => WEATHER,
-                S::Quick => SOUND | NET | POWER | PRIVACY | KEYBOARD,
+                S::Quick => SOUND | NET | POWER | PRIVACY | KEYBOARD | TIMER,
                 S::Clock => CLOCK | SECOND,
                 s => s.island().map_or(0, |i| topics(st, &What::Island(i))),
             };

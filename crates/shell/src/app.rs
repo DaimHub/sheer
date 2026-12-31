@@ -16,7 +16,7 @@ use smooth_compose::{Bitmap, Early, Gfx};
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
 use smooth_core::config::{
-    Agents, AppsAs, AppsOn, Backing, Config, DiskShows, Edge, Glass, GpuShows, Hide, Hold, Island, MotionSpeed, MotionStyle, Pointers, Scrolling, Showing, Symbol, TellOn, Theme, Tile,
+    Agents, AppsAs, AppsOn, Backing, Config, DiskShows, Edge, Glass, GpuShows, Hide, Hold, Island, MotionSpeed, MotionStyle, Piece, Pointers, Scrolling, Showing, Symbol, TellOn, Theme, Tile,
 };
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::{comma, pair, tr};
@@ -31,6 +31,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
+use smooth_core::Rect;
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, rim, seal, stats, taskbar, tray, util, wins};
@@ -373,6 +374,8 @@ pub struct App {
     microphones: bool,
     /// What the network thread keeps an eye on.
     watched: net::Watch,
+    /// Whether night light tells of its changes.
+    nights: bool,
     timers: Vec<(Tick, Instant)>,
     /// What to show if no other song follows.
     next_track: Option<media::Track>,
@@ -427,8 +430,9 @@ pub struct App {
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
-    /// What the place with the focus is called.
+    /// What the place with the focus is called, and where it is among the others.
     pub focus_name: String,
+    pub focus_at: Rect,
     /// The last key pressed what has the focus, so the letter it makes is not for the field.
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
@@ -661,6 +665,7 @@ impl App {
             switched: 0,
             microphones: false,
             watched: Default::default(),
+            nights: false,
             timers: vec![],
             next_track: None,
             unsaved: Unsaved::default(),
@@ -695,6 +700,7 @@ impl App {
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
+            focus_at: Rect::default(),
             soft: false,
             before: 0,
             passing: None,
@@ -806,6 +812,7 @@ impl App {
         }
         a.look_at_keyboard();
         a.look_for_drives();
+        a.watch(None);
         a.arrived();
         a.begin_desk();
         a.begin_tiles();
@@ -1777,7 +1784,8 @@ impl App {
     }
     /// The rings for batteries hear at once who comes and goes. What is left in them is read now and then, while they are seen.
     fn look_at_devices(&mut self) {
-        let on = self.st.cfg.date.devices && self.visible;
+        // The button for Bluetooth names the one that is connected.
+        let on = (self.st.cfg.date.devices || self.st.cfg.date.wants(Piece::Tile(Tile::Bluetooth))) && self.visible;
         if on != self.devices.watched {
             (self.devices.watched, self.devices.next) = (on, Instant::now());
             let _ = self.to.net.send(net::Cmd::WatchDevices(on));
@@ -2081,6 +2089,7 @@ impl App {
                     self.discord_listens();
                 }
             }
+            Msg::Night => self.look_at_night(),
             Msg::Xbox(on) => {
                 if self.xbox != on {
                     self.xbox = on;
@@ -3494,10 +3503,10 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
-    /// Say which of the tiles are being looked at. Nobody reads anything for the others.
+    /// Say which of the tiles are being looked at. Nobody reads anything for the others. Those on the island of the date always are.
     fn watch(&mut self, panel: Option<&What>) {
         let main = matches!(panel, Some(What::Quick(Quick::Main)));
-        let has = |t| main && self.st.cfg.quick.tiles.contains(&t);
+        let has = |t| main && self.st.cfg.quick.tiles.contains(&t) || self.st.cfg.date.wants(Piece::Tile(t));
         let microphones = has(Tile::Microphones);
         let net = net::Watch { hotspot: has(Tile::Hotspot), vpn: has(Tile::Vpn) || matches!(panel, Some(What::Quick(Quick::Vpn))) };
         if std::mem::replace(&mut self.microphones, microphones) != microphones {
@@ -3505,6 +3514,19 @@ impl App {
         }
         if std::mem::replace(&mut self.watched, net) != net {
             let _ = self.to.net.send(net::Cmd::Watch(net));
+        }
+        if self.st.cfg.date.wants(Piece::Tile(Tile::NightLight)) {
+            self.look_at_night();
+            self.nights = self.nights || os::night::watch(self.link.post(|()| Msg::Night));
+        }
+    }
+    fn look_at_night(&mut self) {
+        // Until it is written down, our own change is the newer one.
+        if !self.waiting(Tick::Night) {
+            let now = os::night::get();
+            if std::mem::replace(&mut self.st.night, now) != now {
+                self.dirty |= topic::POWER;
+            }
         }
     }
     /// Have ready what a panel is going to show.
@@ -3563,10 +3585,7 @@ impl App {
                     Quick::Main => {
                         self.look_for_drives();
                         self.st.all_dark = util::all_dark();
-                        // Until it is written down, our own change is the newer one.
-                        if !self.waiting(Tick::Night) {
-                            self.st.night = os::night::get();
-                        }
+                        self.look_at_night();
                         let _ = self.to.net.send(net::Cmd::Refresh);
                         // The tile names the one that is connected.
                         let _ = self.to.net.send(net::Cmd::Devices);
@@ -4397,6 +4416,10 @@ impl App {
         if was.tiles != now.tiles || was.bar != now.bar || was.status != now.status || was.general.size != now.general.size {
             // Once the taskbar has made room, or taken it back.
             self.after(Tick::Tiles, if was.bar == now.bar && was.status == now.status { 0 } else { 600 });
+        }
+        if was.date.order != now.date.order {
+            let panel = self.panel().cloned();
+            self.watch(panel.as_ref());
         }
         if was.downloads.follow != now.downloads.follow || was.downloads.folder != now.downloads.folder {
             self.follow_downloads();
