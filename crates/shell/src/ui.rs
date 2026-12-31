@@ -1055,6 +1055,10 @@ pub mod tests {
         pub fn breathe(&self) {
             stage::breathe()
         }
+        /// How far a long test has come, for whoever waits for it in vain.
+        pub fn at(&self, what: &str) {
+            stage::does(&format!("is in the test, at {what}"))
+        }
         pub fn draw(&self, st: &State, ctx: Ctx, (w, h): (f32, f32), view: impl FnOnce(&mut Ui)) -> Out {
             let mut out = Out::default();
             let paint = |p: &mut Painter| {

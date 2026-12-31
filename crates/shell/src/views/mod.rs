@@ -508,8 +508,11 @@ pub fn side(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     use crate::render;
-    use crate::ui::{tests::paint, Role};
-    use smooth_compose::{scene::Scene, Painter};
+    use crate::ui::{
+        tests::{lots, paint},
+        Role,
+    };
+    use smooth_compose::Painter;
     use smooth_core::rect;
     fn state() -> State {
         State::new(Default::default(), Default::default())
@@ -603,13 +606,15 @@ mod tests {
         assert!(all.len() > 300, "only {} pictures", all.len());
         all.into_iter().map(|n| n.to_lowercase()).collect()
     }
-    /// Otherwise what is on the screen would be out of date until something else happens.
+    /// Otherwise what is on the screen would be out of date until something else happens. So nothing that a view does not hear of makes any
+    /// difference to it: not all of that at once, nor some of it drawn by lot, as one thing can hide another.
     #[test]
     fn a_view_hears_of_all_that_it_shows() {
         paint(|easel| {
-            let (gfx, picture) = (easel.gfx(), smooth_compose::Bitmap::new(8, 8, vec![200; 256]));
-            let mut deaf = std::collections::BTreeSet::new();
+            let (gfx, picture, mut below) = (easel.gfx(), smooth_compose::Bitmap::new(8, 8, vec![200; 256]), lots());
+            let (all, mut looked, mut deaf) = (trades(), 0, std::collections::BTreeSet::new());
             for name in pictures() {
+                easel.at(&name);
                 let mut st = render::full(Default::default());
                 if name.starts_with("search") {
                     st.settings = settings::all(gfx, &st);
@@ -632,32 +637,55 @@ mod tests {
                 other.notes_denied = true;
                 let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
                 for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
+                    let frame = |st: &State| (key(st, &w, 1), size(st, &gfx.shared, ctx, &w));
                     let look = |st: &State| {
-                        let (w, size) = (&w, size(st, &gfx.shared, ctx, &w));
-                        (key(st, w, 1), size, gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), |p| drop(render::view(p, st, ctx, w, p.area(), 0.0))))
+                        let size = size(st, &gfx.shared, ctx, &w);
+                        gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), |p| drop(render::view(p, st, ctx, &w, p.area(), 0.0)))
                     };
-                    let was = look(&st);
+                    let (was, mut before) = (frame(&st), look(&st));
+                    let px = (was.1 .0.ceil() as i32, was.1 .1.ceil() as i32);
                     other.icons.borrow_mut().extend(st.wanted.borrow_mut().drain().map(|k| (k, Some(picture.clone()))));
-                    let misses = |st: &mut State, other: &mut State, was: &(Key, (f32, f32), Scene), told: u64, trade: Trade| {
-                        trade(st, other);
-                        let (now, hears) = (look(st), topics(st, &w) & told != 0);
-                        trade(st, other);
-                        // One of another size is painted in any case, and so is another page.
-                        !hears && was.1 == now.1 && change(&was.0, &now.0) == Change::InPlace && was.2.apart(&now.2, (now.1 .0.ceil() as i32, now.1 .1.ceil() as i32)) > 0
+                    // While these are traded. Each of them is on its own, so the order does not matter.
+                    let traded = |st: &mut State, other: &mut State, some: &[usize], then: &mut dyn FnMut(&State) -> bool| {
+                        some.iter().for_each(|i| all[*i].2(st, other));
+                        let end = then(st);
+                        some.iter().for_each(|i| all[*i].2(st, other));
+                        end
                     };
-                    for (about, told, trade) in trades() {
-                        // Some of them show how much time is left, and that goes on in the meantime. What is missed is missed every time.
-                        if misses(&mut st, &mut other, &was, told, trade)
-                            && (0..3).all(|_| {
-                                let was = look(&st);
-                                misses(&mut st, &mut other, &was, told, trade)
-                            })
-                        {
-                            deaf.insert(format!("{w:?} shows {about}"));
+                    // Nobody tells it, and it stays as large as it is. One of another size is painted in any case, and so is another page.
+                    let quiet = |st: &mut State, other: &mut State, some: &[usize]| {
+                        let told = some.iter().fold(0, |told, i| told | all[*i].1);
+                        traded(st, other, some, &mut |st| {
+                            let now = frame(st);
+                            topics(st, &w) & told == 0 && was.1 == now.1 && change(&was.0, &now.0) == Change::InPlace
+                        })
+                    };
+                    let mut unheard: Vec<_> = (0..all.len()).filter(|i| quiet(&mut st, &mut other, &[*i])).collect();
+                    // Two of them can do together what none does alone.
+                    let alone = if quiet(&mut st, &mut other, &unheard) { vec![] } else { std::mem::take(&mut unheard) };
+                    let some = (0..3).map(|_| unheard.iter().copied().filter(|_| below(2) == 0).collect::<Vec<_>>()).filter(|s| quiet(&mut st, &mut other, s)).collect::<Vec<_>>();
+                    // Some of them show how much time is left, and that goes on in the meantime. What is missed is missed every time.
+                    let mut misses = |st: &mut State, other: &mut State, some: &[usize]| {
+                        (0..4).all(|n| {
+                            if n > 0 {
+                                before = look(st);
+                            }
+                            looked += 1;
+                            traded(st, other, some, &mut |st| before.apart(&look(st), px) > 0)
+                        })
+                    };
+                    for some in std::iter::once(unheard).chain(some).chain(alone.into_iter().map(|i| vec![i])).filter(|s| !s.is_empty()) {
+                        if misses(&mut st, &mut other, &some) {
+                            let mut which: Vec<_> = some.iter().filter(|i| misses(&mut st, &mut other, &[**i])).map(|i| all[*i].0.to_string()).collect();
+                            if which.is_empty() {
+                                which.push(some.iter().map(|i| all[*i].0).collect::<Vec<_>>().join(" with "));
+                            }
+                            deaf.extend(which.iter().map(|about| format!("{w:?} shows {about}")));
                         }
                     }
                 }
             }
+            assert!(looked > 1000, "only {looked}");
             assert!(deaf.is_empty(), "and does not hear of it: {deaf:#?}");
         });
     }

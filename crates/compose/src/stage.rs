@@ -15,12 +15,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Act = Box<dyn FnOnce() + Send>;
 
-/// Most take less than a second. One that is not over by then never will be.
-const LONG: Duration = Duration::from_secs(300);
+/// Most take less than a second, and the longest about a minute. One that is not over by then never will be.
+const LONG: Duration = Duration::from_secs(600);
 /// That has happened, and nobody else has a turn any more.
 static STUCK: AtomicBool = AtomicBool::new(false);
 /// What the thread is doing, for whoever never hears of it again.
-static DOES: Mutex<&str> = Mutex::new("");
+static DOES: Mutex<String> = Mutex::new(String::new());
 thread_local!(static SAID: RefCell<String> = const { RefCell::new(String::new()) });
 static STAGE: LazyLock<Sender<Act>> = LazyLock::new(|| {
     let (send, acts) = channel();
@@ -48,10 +48,13 @@ fn stay(acts: Receiver<Act>) {
     }
 }
 
+pub fn does(what: &str) {
+    *DOES.lock().unwrap() = what.into();
+}
+
 /// A test that needs the compositor. It has one for itself.
 pub fn play(act: impl FnOnce(&Rc<Gfx>) + Send + 'static) {
     let (tell, told) = channel();
-    let does = |what| *DOES.lock().unwrap() = what;
     let turn = move || {
         let _ = tell.send(None);
         let end = catch_unwind(AssertUnwindSafe(|| {
@@ -80,7 +83,7 @@ pub fn play(act: impl FnOnce(&Rc<Gfx>) + Send + 'static) {
         }
         _ => {
             STUCK.store(true, Relaxed);
-            let does = *DOES.lock().unwrap();
+            let does = DOES.lock().unwrap();
             panic!("it is not over after {} seconds: its thread still {does}", LONG.as_secs())
         }
     }
