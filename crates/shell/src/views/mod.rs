@@ -707,7 +707,7 @@ mod tests {
                     let only_said = |size: (f32, f32), draw: &mut dyn FnMut(&mut Painter)| drop(gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), draw));
                     for s in render::parts(gfx, &st, ctx, &w, only_said).iter().flat_map(|part| &part.0.spots) {
                         // The frame of the chosen window comes with the pointer.
-                        let picture = matches!((&w, &s.act), (What::Switcher, Act::Window(_)) | (What::Clips, Act::Peek | Act::Edit(_)));
+                        let picture = matches!((&w, &s.act), (What::Switcher, Act::Window(_)) | (What::Clips, Act::Peek) | (What::Shot, Act::Edit(_)));
                         let itself = matches!(s.role, Role::Slider | Role::Progress | Role::Field);
                         if s.glow.is_none() && !matches!(s.act, Act::None) && !picture && !itself {
                             dark.insert(format!("{w:?}: {}", s.label));
