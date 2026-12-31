@@ -236,15 +236,12 @@ fn draw_list(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::tests::{paint, state, Easel};
     /// Draw the windows given as (window, app, minimized), and say which have a live picture.
-    fn drawn(st: &mut State, windows: &[(isize, &str, bool)]) -> Vec<isize> {
-        out(st, windows).thumbs.iter().map(|t| t.0).collect()
+    fn drawn(easel: &Easel, st: &mut State, windows: &[(isize, &str, bool)]) -> Vec<isize> {
+        out(easel, st, windows).thumbs.iter().map(|t| t.0).collect()
     }
-    fn out(st: &mut State, windows: &[(isize, &str, bool)]) -> Out {
-        use windows::Win32::System::WinRT::*;
-        // The compositor wants one on its thread.
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+    fn out(easel: &Easel, st: &mut State, windows: &[(isize, &str, bool)]) -> Out {
         for &(hwnd, id, minimized) in windows {
             st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized, monitor: 0 });
             st.owner.insert(hwnd, id.into());
@@ -254,7 +251,7 @@ mod tests {
         let ctx = Ctx { w: 1920.0, h: 1080.0, ..Default::default() };
         let (w, h) = size(st, ctx);
         let mut out = Out::default();
-        let gfx = smooth_compose::Gfx::new().unwrap();
+        let gfx = easel.gfx();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
             p.inner(rect(0.0, 0.0, w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx, &What::Switcher);
@@ -265,28 +262,29 @@ mod tests {
         .unwrap();
         out
     }
-    fn state() -> State {
-        State::new(Default::default(), Default::default())
-    }
     #[test]
     fn minimized_windows_have_a_picture_too() {
-        assert_eq!(drawn(&mut state(), &[(1, "", false), (2, "", true)]), [1, 2]);
+        paint(|easel| assert_eq!(drawn(easel, &mut state(), &[(1, "", false), (2, "", true)]), [1, 2]));
     }
     #[test]
     fn the_window_under_the_pointer_can_be_closed() {
-        let mut st = state();
-        st.pointed = Some(1);
-        let is = out(&mut st, &[(1, "", false), (2, "", false)]).spots.into_iter().map(|s| s.act).collect::<Vec<_>>();
-        assert!(matches!(is[..], [Act::Window(1), Act::Window(2), Act::CloseWindow(1)]), "the windows keep their places");
+        paint(|easel| {
+            let mut st = state();
+            st.pointed = Some(1);
+            let is = out(easel, &mut st, &[(1, "", false), (2, "", false)]).spots.into_iter().map(|s| s.act).collect::<Vec<_>>();
+            assert!(matches!(is[..], [Act::Window(1), Act::Window(2), Act::CloseWindow(1)]), "the windows keep their places");
+        });
     }
     #[test]
     fn a_chosen_icon_is_shown_here_too() {
-        let mut st = state();
-        st.cfg.bar.icons.insert("a".into(), r"C:\a.png".into());
-        drawn(&mut st, &[(1, "a", false), (2, "b", false)]);
-        let mut asked: Vec<String> = st.wanted.borrow_mut().drain().collect();
-        asked.sort();
-        assert_eq!(asked, [r"C:\a.png", "a", "b"], "its own one as well, until the chosen one is there");
+        paint(|easel| {
+            let mut st = state();
+            st.cfg.bar.icons.insert("a".into(), r"C:\a.png".into());
+            drawn(easel, &mut st, &[(1, "a", false), (2, "b", false)]);
+            let mut asked: Vec<String> = st.wanted.borrow_mut().drain().collect();
+            asked.sort();
+            assert_eq!(asked, [r"C:\a.png", "a", "b"], "its own one as well, until the chosen one is there");
+        });
     }
 
     const SCREENS: [(f32, f32); 5] = [(1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0), (2560.0, 1440.0), (2560.0, 720.0)];

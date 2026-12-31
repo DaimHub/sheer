@@ -7,6 +7,10 @@ rust-version.workspace = true
 authors.workspace = true
 license = "MIT OR Apache-2.0"
 
+[features]
+# Where tests paint, for those of other crates as well. Not in the program.
+stage = []
+
 [dependencies]
 smooth-shapes.workspace = true
 smooth-motion.workspace = true

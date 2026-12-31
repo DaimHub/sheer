@@ -1,16 +1,15 @@
 //! Rules about the code itself that a compiler does not know.
 use std::path::Path;
 
-/// Every source file of the workspace, without the tests at its end, by its name.
-fn code() -> Vec<(String, String)> {
+/// Every source file of the workspace, by its name.
+fn files() -> Vec<(String, String)> {
     fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
         for f in std::fs::read_dir(dir).unwrap().flatten() {
             let p = f.path();
             if p.is_dir() {
                 walk(&p, out);
             } else if p.extension().is_some_and(|e| e == "rs") {
-                let s = std::fs::read_to_string(&p).unwrap();
-                out.push((p.display().to_string(), s.split("#[cfg(test)]\nmod ").next().unwrap().to_string()));
+                out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
             }
         }
     }
@@ -20,6 +19,10 @@ fn code() -> Vec<(String, String)> {
     }
     assert!(out.len() > 100, "{}", out.len());
     out
+}
+/// The same without the tests at its end.
+fn code() -> Vec<(String, String)> {
+    files().into_iter().map(|(name, s)| (name, s.split("#[cfg(test)]\nmod ").next().unwrap().to_string())).collect()
 }
 /// What stands between the brackets that `s` begins behind.
 fn inside(s: &str) -> &str {
@@ -66,6 +69,21 @@ fn there_is_one_way_to_end() {
         bad.extend(s.match_indices("process::exit(").map(|(i, _)| format!("{name}:{}", s[..i].lines().count())));
     }
     assert!(safe > 5 && bad.is_empty(), "{safe} {bad:#?}");
+}
+
+/// Each test has a thread of its own, and Windows may never be done with one that ends while the compositor still has work of it. `stage`
+/// has one thread for all of them.
+#[test]
+fn tests_paint_on_one_thread() {
+    let (mut n, mut bad) = (0, vec![]);
+    for (name, s) in files() {
+        let Some((code, tests)) = s.split_once("mod tests {\n") else { continue };
+        n += 1;
+        for what in ["Gfx::new()", "Gfx::after(", "Compositor::new()", "CreateDispatcherQueueController("] {
+            bad.extend(tests.match_indices(what).map(|(i, _)| format!("{name}:{}: {what}", code.lines().count() + tests[..i].lines().count() + 1)));
+        }
+    }
+    assert!(n > 60 && bad.is_empty(), "{n} {bad:#?}");
 }
 
 /// The signs come from the icon font of Windows. `signs.txt` has what is in it, by

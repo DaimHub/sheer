@@ -621,75 +621,71 @@ pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::{breathe, play};
     use smooth_shapes::rect;
-    use windows::Win32::System::Com::CoIncrementMTAUsage;
-    use windows::Win32::System::WinRT::*;
 
     /// What is made smaller stays where it is, however it has come and wherever it has been since.
     #[test]
     fn it_shrinks_where_it_is() {
-        // Windows would unload the compositor under other tests that still draw.
-        let _ = unsafe { CoIncrementMTAUsage() };
-        // The compositor wants one on its thread.
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-        let gfx = Gfx::new().unwrap();
-        let shape = |x, y, w, h| Shape { rect: rect(x, y, w, h), radius: 20.0 };
-        let (time, spring) = (Duration::from_millis(140), Some(Spring::new(15.0, 0.78)));
-        // The point around which it shrinks, as the compositor has it.
-        let around = |g: &Glass| {
-            let far = |name: &HSTRING| {
-                let mut v = f32::NAN;
-                g.props.TryGetScalar(name, &mut v).unwrap();
-                v
+        play(|gfx| {
+            let shape = |x, y, w, h| Shape { rect: rect(x, y, w, h), radius: 20.0 };
+            let (time, spring) = (Duration::from_millis(140), Some(Spring::new(15.0, 0.78)));
+            // The point around which it shrinks, as the compositor has it.
+            let around = |g: &Glass| {
+                let far = |name: &HSTRING| {
+                    let mut v = f32::NAN;
+                    g.props.TryGetScalar(name, &mut v).unwrap();
+                    v
+                };
+                let v = g.values.borrow();
+                (v[0].target() + far(h!("mx")), v[1].target() + far(h!("my")))
             };
-            let v = g.values.borrow();
-            (v[0].target() + far(h!("mx")), v[1].target() + far(h!("my")))
-        };
-        for (ax, ay) in [(0.5, 1.0), (0.5, 0.0), (0.0, 0.5), (1.0, 0.5), (0.5, 0.5), (0.0, 0.0)] {
-            let glass = || {
-                let g = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
-                g.set_anchor(ax, ay).unwrap();
-                g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), None).unwrap();
-                g
-            };
-            // It was simply there, and others have made room since.
-            let g = glass();
-            g.show().unwrap();
-            g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), spring).unwrap();
-            g.pop_out(0.6, time).unwrap();
-            assert_eq!(around(&g), (1100.0, 1048.0), "{ax} {ay}");
-            // An island closes up in one direction only. Its height stays, and so does the point it closes up around.
-            let g = glass();
-            g.show().unwrap();
-            g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), None).unwrap();
-            let start = Instant::now();
-            g.vanish((0.0, 40.0), Some(Spring::new(19.0, 1.0)), time).unwrap();
-            let mut was = 200.5;
-            for ms in [0, 30, 80, 150, 400, 3000] {
-                let r = g.shape(start + Duration::from_millis(ms)).rect;
-                assert!((r.y, r.h) == (1028.0, 40.0) && (r.x + r.w * ax - 1000.0 - 200.0 * ax).abs() < 0.01, "{ax} {ay}: {r:?}");
-                assert!(r.w >= 0.0 && r.w < was, "{ax} {ay}: {r:?} after {was}");
-                was = r.w;
+            for (ax, ay) in [(0.5, 1.0), (0.5, 0.0), (0.0, 0.5), (1.0, 0.5), (0.5, 0.5), (0.0, 0.0)] {
+                breathe();
+                let glass = || {
+                    let g = Glass::new(gfx, (1920.0, 1080.0)).unwrap();
+                    g.set_anchor(ax, ay).unwrap();
+                    g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), None).unwrap();
+                    g
+                };
+                // It was simply there, and others have made room since.
+                let g = glass();
+                g.show().unwrap();
+                g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), spring).unwrap();
+                g.pop_out(0.6, time).unwrap();
+                assert_eq!(around(&g), (1100.0, 1048.0), "{ax} {ay}");
+                // An island closes up in one direction only. Its height stays, and so does the point it closes up around.
+                let g = glass();
+                g.show().unwrap();
+                g.move_to(shape(1000.0, 1028.0, 200.0, 40.0), None).unwrap();
+                let start = Instant::now();
+                g.vanish((0.0, 40.0), Some(Spring::new(19.0, 1.0)), time).unwrap();
+                let mut was = 200.5;
+                for ms in [0, 30, 80, 150, 400, 3000] {
+                    let r = g.shape(start + Duration::from_millis(ms)).rect;
+                    assert!((r.y, r.h) == (1028.0, 40.0) && (r.x + r.w * ax - 1000.0 - 200.0 * ax).abs() < 0.01, "{ax} {ay}: {r:?}");
+                    assert!(r.w >= 0.0 && r.w < was, "{ax} {ay}: {r:?} after {was}");
+                    was = r.w;
+                }
+                assert!(was < 0.1 && g.leaving(), "{was}");
+                // It has been a panel, and somebody pressed it as such.
+                let g = glass();
+                g.show().unwrap();
+                g.move_to(shape(900.0, 668.0, 400.0, 400.0), spring).unwrap();
+                g.press(true, spring).unwrap();
+                assert_eq!(around(&g), (1100.0, 868.0), "{ax} {ay}");
+                g.press(false, spring).unwrap();
+                g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), spring).unwrap();
+                g.pop_out(0.6, time).unwrap();
+                assert_eq!(around(&g), (1142.0, 1048.0), "{ax} {ay}");
+                // A tip goes back into its button, even if that is another one by now.
+                let g = glass();
+                g.pop_in((1142.0, 1068.0), 0.8, spring, time).unwrap();
+                assert_eq!(around(&g), (1142.0, 1068.0), "{ax} {ay}");
+                g.move_to(shape(400.0, 1028.0, 80.0, 40.0), spring).unwrap();
+                g.pop_out(0.9, time).unwrap();
+                assert_eq!(around(&g), (440.0, 1068.0), "{ax} {ay}");
             }
-            assert!(was < 0.1 && g.leaving(), "{was}");
-            // It has been a panel, and somebody pressed it as such.
-            let g = glass();
-            g.show().unwrap();
-            g.move_to(shape(900.0, 668.0, 400.0, 400.0), spring).unwrap();
-            g.press(true, spring).unwrap();
-            assert_eq!(around(&g), (1100.0, 868.0), "{ax} {ay}");
-            g.press(false, spring).unwrap();
-            g.move_to(shape(1062.0, 1028.0, 160.0, 40.0), spring).unwrap();
-            g.pop_out(0.6, time).unwrap();
-            assert_eq!(around(&g), (1142.0, 1048.0), "{ax} {ay}");
-            // A tip goes back into its button, even if that is another one by now.
-            let g = glass();
-            g.pop_in((1142.0, 1068.0), 0.8, spring, time).unwrap();
-            assert_eq!(around(&g), (1142.0, 1068.0), "{ax} {ay}");
-            g.move_to(shape(400.0, 1028.0, 80.0, 40.0), spring).unwrap();
-            g.pop_out(0.9, time).unwrap();
-            assert_eq!(around(&g), (440.0, 1068.0), "{ax} {ay}");
-        }
+        });
     }
 }

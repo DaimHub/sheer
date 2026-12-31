@@ -2,6 +2,7 @@
 //! they read comes from the network, from other programs and from people.
 use smooth_core::date::Date;
 use smooth_core::*;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Small and repeatable (xorshift).
 struct Dice(u64);
@@ -37,12 +38,15 @@ fn damage(seed: &str, d: &mut Dice) -> String {
 fn more() -> usize {
     std::env::var("GARBAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(1)
 }
-fn feed(seeds: &[&str], mut f: impl FnMut(&str)) {
+fn feed(seeds: &[&str], f: impl Fn(&str) + Sync) {
     let mut d = Dice(0x9E37_79B9_7F4A_7C15);
+    let share = 4000_usize.div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()));
     for s in seeds {
         f(s);
-        for _ in 0..4000 * more() {
-            f(&damage(s, &mut d));
+        for _ in 0..more() {
+            let all: Vec<String> = (0..4000).map(|_| damage(s, &mut d)).collect();
+            // Some of it takes minutes when it goes one after the other.
+            std::thread::scope(|t| all.chunks(share).for_each(|some| drop(t.spawn(|| some.iter().for_each(|x| f(x))))));
         }
     }
 }
@@ -97,7 +101,7 @@ fn what_a_mail_server_says() {
     use smooth_core::imap::{Answer, Reader};
     use smooth_core::mail::*;
     let pages = &alphabet;
-    let mut read = 0;
+    let read = AtomicUsize::new(0);
     feed(
         &[
             "* 2 FETCH (UID 9 INTERNALDATE \"24-Dec-2026 06:00:18 +0100\" FLAGS (\\Seen) ENVELOPE (NIL \"=?utf-8?Q?=C3=A9t=C3=A9?= =?iso-8859-1?B?6Q==?=\" ((\"Ada\" NIL \"ada\" \"example.org\")) NIL NIL NIL NIL NIL NIL \"<a@b>\"))\r\n",
@@ -116,7 +120,7 @@ fn what_a_mail_server_says() {
                     Ok(Some(Answer::Data(v))) => {
                         let said = v.last().unwrap();
                         if let Some(l) = letter(said, pages) {
-                            read += 1;
+                            read.fetch_add(1, Relaxed);
                             assert!(!l.subject.contains(['\n', '\0']) && !l.sender().contains('\n'));
                         }
                         let p = parts(said.after("BODYSTRUCTURE"), pages);
@@ -130,7 +134,7 @@ fn what_a_mail_server_says() {
             let _ = (folder(&lines, Place::Bin), folder(&lines, Place::Archive));
         },
     );
-    assert!(read > 1000, "{read}");
+    assert!(read.load(Relaxed) > 1000, "{read:?}");
 }
 
 #[test]

@@ -209,73 +209,69 @@ impl Light {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Com::CoIncrementMTAUsage;
-    use windows::Win32::System::WinRT::*;
+    use crate::stage::play;
 
     /// A page grows under the light, is built anew or gets other colours, and somebody clicks: none of that can be seen of it, apart from what
     /// was meant to be.
     #[test]
     fn it_goes_on_whatever_happens_to_its_page() {
-        // Windows would unload the compositor under other tests that still draw.
-        let _ = unsafe { CoIncrementMTAUsage() };
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-        let gfx = Gfx::new().unwrap();
-        let (fill, line) = ((0.0, Color::WHITE), (3.0, Color::WHITE));
-        let (spring, start) = (Some(Spring::new(32.0, 1.0)), Instant::now());
-        let after = |ms| start + Duration::from_millis(ms);
-        let near = |a: (Rect, f32, f32), b: (Rect, f32, f32)| {
-            let all = |(r, q, o): (Rect, f32, f32)| [r.x, r.y, r.w, r.h, q, o];
-            assert!(all(a).into_iter().zip(all(b)).all(|(a, b)| (a - b).abs() < 0.01), "{a:?} is not {b:?}");
-        };
-        let (a, b) = (rect(100.0, 4.0, 60.0, 24.0), rect(162.0, 4.0, 200.0, 24.0));
-        let light = Light::new(&gfx, (400.0, 32.0)).unwrap();
-        let go = |l: &Light, r, look, on, ms| l.go(&gfx, r, 12.0, look, 64.0, on, after(ms)).unwrap();
-        go(&light, a, fill, spring, 0);
-        assert_eq!(light.seen(start)[0].2, 0.0, "it comes up from nothing");
-        near(light.seen(after(400))[0], (a, 12.0, 1.0));
+        play(|gfx| {
+            let (fill, line) = ((0.0, Color::WHITE), (3.0, Color::WHITE));
+            let (spring, start) = (Some(Spring::new(32.0, 1.0)), Instant::now());
+            let after = |ms| start + Duration::from_millis(ms);
+            let near = |a: (Rect, f32, f32), b: (Rect, f32, f32)| {
+                let all = |(r, q, o): (Rect, f32, f32)| [r.x, r.y, r.w, r.h, q, o];
+                assert!(all(a).into_iter().zip(all(b)).all(|(a, b)| (a - b).abs() < 0.01), "{a:?} is not {b:?}");
+            };
+            let (a, b) = (rect(100.0, 4.0, 60.0, 24.0), rect(162.0, 4.0, 200.0, 24.0));
+            let light = Light::new(gfx, (400.0, 32.0)).unwrap();
+            let go = |l: &Light, r, look, on, ms| l.go(gfx, r, 12.0, look, 64.0, on, after(ms)).unwrap();
+            go(&light, a, fill, spring, 0);
+            assert_eq!(light.seen(start)[0].2, 0.0, "it comes up from nothing");
+            near(light.seen(after(400))[0], (a, 12.0, 1.0));
 
-        // On its way to the next one the page grows, and that is somewhere else on it now.
-        go(&light, b, fill, spring, 400);
-        let half = light.seen(after(440))[0];
-        assert!(half.0.x > a.x && half.0.x < b.x && half.0.w > a.w && half.0.w < b.w && half.2 > 0.999, "{half:?}");
-        light.spread((500.0, 32.0), (50.0, 7.0), after(440)).unwrap();
-        near(light.seen(after(440))[0], (half.0.offset(50.0, 7.0), half.1, half.2));
-        let b = b.offset(50.0, 7.0);
-        light.settle(after(450)).unwrap();
-        near(light.seen(after(900))[0], (b, 12.0, 1.0));
+            // On its way to the next one the page grows, and that is somewhere else on it now.
+            go(&light, b, fill, spring, 400);
+            let half = light.seen(after(440))[0];
+            assert!(half.0.x > a.x && half.0.x < b.x && half.0.w > a.w && half.0.w < b.w && half.2 > 0.999, "{half:?}");
+            light.spread((500.0, 32.0), (50.0, 7.0), after(440)).unwrap();
+            near(light.seen(after(440))[0], (half.0.offset(50.0, 7.0), half.1, half.2));
+            let b = b.offset(50.0, 7.0);
+            light.settle(after(450)).unwrap();
+            near(light.seen(after(900))[0], (b, 12.0, 1.0));
 
-        // It gives way to a finger, stays like that as long as it is on the same thing, and comes back.
-        light.squeeze(2.0, spring, after(900)).unwrap();
-        go(&light, b, fill, spring, 950);
-        near(light.seen(after(1400))[0], (b.inset(2.0, 2.0), 10.0, 1.0));
-        light.squeeze(0.0, spring, after(1400)).unwrap();
-        near(light.seen(after(1900))[0], (b, 12.0, 1.0));
+            // It gives way to a finger, stays like that as long as it is on the same thing, and comes back.
+            light.squeeze(2.0, spring, after(900)).unwrap();
+            go(&light, b, fill, spring, 950);
+            near(light.seen(after(1400))[0], (b.inset(2.0, 2.0), 10.0, 1.0));
+            light.squeeze(0.0, spring, after(1400)).unwrap();
+            near(light.seen(after(1900))[0], (b, 12.0, 1.0));
 
-        // A new page takes the place of this one, and has other colours: one light gives way to the other. An outline lies within what
-        // it is around.
-        let next = Light::new(&gfx, (500.0, 32.0)).unwrap();
-        next.take_over(&light).unwrap();
-        assert!(light.seen(after(1900)).is_empty());
-        near(next.seen(after(1900))[0], (b, 12.0, 1.0));
-        go(&next, b, line, spring, 1900);
-        let [old, new] = [0, 1].map(|i| next.seen(after(1900))[i]);
-        assert!(old.2 > 0.999 && new.2 == 0.0, "{old:?} {new:?}");
-        let [old, new] = [0, 1].map(|i| next.seen(after(2300))[i]);
-        assert_eq!(old.2, 0.0);
-        near(new, (b.inset(1.5, 1.5), 10.5, 1.0));
-        // Back again before it has gone, it is the same one that comes back.
-        go(&next, b, fill, spring, 2400);
-        go(&next, b, line, spring, 2430);
-        assert_eq!(next.seen(after(2430)).len(), 2);
-        near(next.seen(after(2900))[1], (b.inset(1.5, 1.5), 10.5, 1.0));
+            // A new page takes the place of this one, and has other colours: one light gives way to the other. An outline lies within what
+            // it is around.
+            let next = Light::new(gfx, (500.0, 32.0)).unwrap();
+            next.take_over(&light).unwrap();
+            assert!(light.seen(after(1900)).is_empty());
+            near(next.seen(after(1900))[0], (b, 12.0, 1.0));
+            go(&next, b, line, spring, 1900);
+            let [old, new] = [0, 1].map(|i| next.seen(after(1900))[i]);
+            assert!(old.2 > 0.999 && new.2 == 0.0, "{old:?} {new:?}");
+            let [old, new] = [0, 1].map(|i| next.seen(after(2300))[i]);
+            assert_eq!(old.2, 0.0);
+            near(new, (b.inset(1.5, 1.5), 10.5, 1.0));
+            // Back again before it has gone, it is the same one that comes back.
+            go(&next, b, fill, spring, 2400);
+            go(&next, b, line, spring, 2430);
+            assert_eq!(next.seen(after(2430)).len(), 2);
+            near(next.seen(after(2900))[1], (b.inset(1.5, 1.5), 10.5, 1.0));
 
-        // It stays on over a gap, and goes out where there is nothing any more.
-        next.leave(spring, Duration::from_millis(45), after(3000)).unwrap();
-        assert!(next.seen(after(3044))[1].2 > 0.999 && next.seen(after(3080))[1].2 < 0.8 && next.seen(after(3500))[1].2 == 0.0);
-        // Where nothing is to move it is there at once.
-        go(&next, a, fill, None, 4000);
-        near(next.seen(after(4000))[0], (a, 12.0, 1.0));
-        assert_eq!(next.seen(after(4000)).len(), 2);
+            // It stays on over a gap, and goes out where there is nothing any more.
+            next.leave(spring, Duration::from_millis(45), after(3000)).unwrap();
+            assert!(next.seen(after(3044))[1].2 > 0.999 && next.seen(after(3080))[1].2 < 0.8 && next.seen(after(3500))[1].2 == 0.0);
+            // Where nothing is to move it is there at once.
+            go(&next, a, fill, None, 4000);
+            near(next.seen(after(4000))[0], (a, 12.0, 1.0));
+            assert_eq!(next.seen(after(4000)).len(), 2);
+        });
     }
 }

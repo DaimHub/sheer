@@ -954,6 +954,7 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::tests::{paint, screen, state};
 
     #[test]
     fn every_paired_device_answers_a_click() {
@@ -983,42 +984,43 @@ mod tests {
     }
     #[test]
     fn project_opens_the_windows_chooser_and_offers_display_settings() {
-        use crate::ui::tests::{screen, state, Easel};
-        let mut st = state();
-        st.cfg.quick.tiles = vec![Tile::Project];
-        let ctx = screen(1080.0);
-        let out = Easel::new().draw(&st, ctx, size(&st, ctx, Quick::Main), |ui| draw(ui, Quick::Main));
-        let spot = out.spots.iter().find(|s| s.label == tr("Project")).unwrap();
-        assert!(matches!(spot.role, Role::Button));
-        assert!(matches!(&spot.act, Act::Url(path) if path == &smooth_platform::util::system("DisplaySwitch.exe")));
-        assert!(matches!(&spot.alt, Act::Url(url) if url == "ms-settings:display"));
+        paint(|easel| {
+            let mut st = state();
+            st.cfg.quick.tiles = vec![Tile::Project];
+            let ctx = screen(1080.0);
+            let out = easel.draw(&st, ctx, size(&st, ctx, Quick::Main), |ui| draw(ui, Quick::Main));
+            let spot = out.spots.iter().find(|s| s.label == tr("Project")).unwrap();
+            assert!(matches!(spot.role, Role::Button));
+            assert!(matches!(&spot.act, Act::Url(path) if path == &smooth_platform::util::system("DisplaySwitch.exe")));
+            assert!(matches!(&spot.alt, Act::Url(url) if url == "ms-settings:display"));
+        });
     }
     #[test]
     fn every_tile_that_was_chosen_is_there_and_answers() {
-        use crate::ui::tests::{screen, state, Easel};
-        let easel = Easel::new();
-        let mut st = state();
-        st.battery = Some(smooth_platform::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: None });
-        let ctx = screen(1080.0);
-        for n in 0..=Tile::ALL.len() {
-            st.cfg.quick.tiles = Tile::ALL[..n].to_vec();
+        paint(|easel| {
+            let mut st = state();
+            st.battery = Some(smooth_platform::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: None });
+            let ctx = screen(1080.0);
+            for n in 0..=Tile::ALL.len() {
+                st.cfg.quick.tiles = Tile::ALL[..n].to_vec();
+                let (w, h) = size(&st, ctx, Quick::Main);
+                let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Quick::Main));
+                // Whatever is chosen, the last row ends where the panel does.
+                assert_eq!(out.spots.iter().map(|s| s.r.bottom()).fold(0.0, f32::max), h - PAD);
+                let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap().r;
+                let above = out.spots.iter().filter(|s| s.r.bottom() <= slider.y && s.r.w > 100.0).count();
+                let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
+                let wide = Tile::ALL[..n].iter().filter(|t| t.wide()).count();
+                assert_eq!((above, below), (wide, n - wide));
+            }
+            // On a low screen they are in a list, and the row below stays in reach.
+            let ctx = screen(420.0);
             let (w, h) = size(&st, ctx, Quick::Main);
             let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Quick::Main));
-            // Whatever is chosen, the last row ends where the panel does.
-            assert_eq!(out.spots.iter().map(|s| s.r.bottom()).fold(0.0, f32::max), h - PAD);
-            let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap().r;
-            let above = out.spots.iter().filter(|s| s.r.bottom() <= slider.y && s.r.w > 100.0).count();
-            let below = out.spots.iter().filter(|s| s.r.y >= slider.bottom() && s.r.h == SMALL.1).count();
-            let wide = Tile::ALL[..n].iter().filter(|t| t.wide()).count();
-            assert_eq!((above, below), (wide, n - wide));
-        }
-        // On a low screen they are in a list, and the row below stays in reach.
-        let ctx = screen(420.0);
-        let (w, h) = size(&st, ctx, Quick::Main);
-        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Quick::Main));
-        assert_eq!(out.spots.last().unwrap().r.bottom(), h - PAD);
-        let (area, whole) = out.body.unwrap();
-        let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, Quick::Main));
-        assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
+            assert_eq!(out.spots.last().unwrap().r.bottom(), h - PAD);
+            let (area, whole) = out.body.unwrap();
+            let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, Quick::Main));
+            assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
+        });
     }
 }

@@ -523,52 +523,56 @@ impl List<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{lots, screen, state, Easel};
+    use crate::ui::tests::{lots, paint, screen, state};
 
     /// The answer is kept for the next picture. Whatever is set on whichever page, and whoever asks: it is never one from before.
     #[test]
     fn a_page_knows_whether_there_is_something_to_reset() {
-        let (easel, mut st, mut below) = (Easel::new(), state(), lots());
-        let differs = |st: &State, p: Page| st.cfg.reset(&reset(p).1) != st.cfg;
-        assert!(Page::ALL.iter().all(|p| !st.strays(*p)));
-        let mut both = [false; 2];
-        for step in 0..150 {
-            let p = Page::ALL[below(Page::ALL.len())];
-            let mut set = vec![];
-            easel.gfx().scene((W - NAV, 1e5), 1.0, Rect::default(), |pt| {
-                let mut ui = Ui::new(pt, &st, screen(1080.0), &What::Settings(p));
-                body(&mut ui, p);
-                set.extend(ui.done().spots.into_iter().filter_map(|s| if let Act::Set(c) = s.act { Some(c) } else { None }));
-            });
-            match below(10) {
-                0 => st.cfg = st.cfg.reset(&reset(p).1),
-                _ if !set.is_empty() => set[below(set.len())](&mut st.cfg),
-                _ => {}
+        paint(|easel| {
+            let (mut st, mut below) = (state(), lots());
+            let differs = |st: &State, p: Page| st.cfg.reset(&reset(p).1) != st.cfg;
+            assert!(Page::ALL.iter().all(|p| !st.strays(*p)));
+            let mut both = [false; 2];
+            for step in 0..150 {
+                let p = Page::ALL[below(Page::ALL.len())];
+                let mut set = vec![];
+                easel.gfx().scene((W - NAV, 1e5), 1.0, Rect::default(), |pt| {
+                    let mut ui = Ui::new(pt, &st, screen(1080.0), &What::Settings(p));
+                    body(&mut ui, p);
+                    set.extend(ui.done().spots.into_iter().filter_map(|s| if let Act::Set(c) = s.act { Some(c) } else { None }));
+                });
+                match below(10) {
+                    0 => st.cfg = st.cfg.reset(&reset(p).1),
+                    _ if !set.is_empty() => set[below(set.len())](&mut st.cfg),
+                    _ => {}
+                }
+                for p in [p, p, Page::ALL[below(Page::ALL.len())], p] {
+                    let there = st.strays(p);
+                    assert_eq!(there, differs(&st, p), "step {step}: {p:?}");
+                    both[there as usize] = true;
+                }
             }
-            for p in [p, p, Page::ALL[below(Page::ALL.len())], p] {
-                let there = st.strays(p);
-                assert_eq!(there, differs(&st, p), "step {step}: {p:?}");
-                both[there as usize] = true;
+            assert_eq!(both, [true; 2]);
+            for p in Page::ALL {
+                st.cfg = st.cfg.reset(&reset(p).1);
+                assert!(!st.strays(p), "{p:?}");
             }
-        }
-        assert_eq!(both, [true; 2]);
-        for p in Page::ALL {
-            st.cfg = st.cfg.reset(&reset(p).1);
-            assert!(!st.strays(p), "{p:?}");
-        }
+        });
     }
     #[test]
     fn a_row_grows_with_its_words() {
-        let (easel, st) = (Easel::new(), state());
-        let long = "Whatever it notifies you of counts: chats, projects and what it wants to know";
-        let height = |title: &str, sub: &str, ctl: f32| {
-            let mut h = 0.0;
-            easel.draw(&st, screen(1080.0), (600.0, 200.0), |ui| h = List::new(ui, rect(0.0, 0.0, 600.0, 200.0), false).row(title, sub, ctl).unwrap().h);
-            h
-        };
-        assert_eq!([height("Phone", "", 200.0), height("Phone", "How full it is", 200.0)], [ROW, TWO]);
-        // A line is some 16 pixels high.
-        assert!(height("Phone", long, 0.0) == TWO && (10.0..24.0).contains(&(height("Phone", long, 250.0) - TWO)));
-        assert!(height(long, "", 250.0) > ROW && height(long, long, 250.0) > height("Phone", long, 250.0));
+        paint(|easel| {
+            let st = state();
+            let long = "Whatever it notifies you of counts: chats, projects and what it wants to know";
+            let height = |title: &str, sub: &str, ctl: f32| {
+                let mut h = 0.0;
+                easel.draw(&st, screen(1080.0), (600.0, 200.0), |ui| h = List::new(ui, rect(0.0, 0.0, 600.0, 200.0), false).row(title, sub, ctl).unwrap().h);
+                h
+            };
+            assert_eq!([height("Phone", "", 200.0), height("Phone", "How full it is", 200.0)], [ROW, TWO]);
+            // A line is some 16 pixels high.
+            assert!(height("Phone", long, 0.0) == TWO && (10.0..24.0).contains(&(height("Phone", long, 250.0) - TWO)));
+            assert!(height(long, "", 250.0) > ROW && height(long, long, 250.0) > height("Phone", long, 250.0));
+        });
     }
 }

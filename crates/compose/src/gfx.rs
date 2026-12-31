@@ -293,46 +293,45 @@ impl Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::{breathe, play};
     use smooth_shapes::color::Color;
-    use windows::Win32::System::Com::CoIncrementMTAUsage;
-    use windows::Win32::System::WinRT::*;
 
     /// Whatever has become of the old one, and whether or not it says so.
     #[test]
     fn another_device_paints_everything_again() {
-        // Windows would unload the compositor under other tests that still draw.
-        let _ = unsafe { CoIncrementMTAUsage() };
-        // The compositor wants one on its thread.
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-        let gfx = Gfx::new().unwrap();
-        let mut n = 7_u32;
-        let mut lot = |below: u32| {
-            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            (n >> 16) % below
-        };
-        let sizes: Vec<(f32, f32)> = (0..24).map(|_| (1.0 + lot(700) as f32, 1.0 + lot(300) as f32)).collect();
-        let layers: Vec<Layer> = sizes.iter().map(|_| gfx.layer().unwrap()).collect();
-        tally::count(true);
-        // How many pixels it takes until all of them are as they should be.
-        let paint = || {
-            tally::take();
-            for (i, (l, (w, h))) in layers.iter().zip(&sizes).enumerate() {
-                l.paint(*w, *h, 1.5, |p| p.fill(rect(0.0, 0.0, *w, *h), 3.0, Color { r: 1.0, g: i as f32 / 24.0, b: 0.0, a: 1.0 })).unwrap();
+        play(|gfx| {
+            let mut n = 7_u32;
+            let mut lot = |below: u32| {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (n >> 16) % below
+            };
+            let sizes: Vec<(f32, f32)> = (0..24).map(|_| (1.0 + lot(700) as f32, 1.0 + lot(300) as f32)).collect();
+            let layers: Vec<Layer> = sizes.iter().map(|_| gfx.layer().unwrap()).collect();
+            tally::count(true);
+            // How many pixels it takes until all of them are as they should be.
+            let paint = || {
+                tally::take();
+                for (i, (l, (w, h))) in layers.iter().zip(&sizes).enumerate() {
+                    l.paint(*w, *h, 1.5, |p| p.fill(rect(0.0, 0.0, *w, *h), 3.0, Color { r: 1.0, g: i as f32 / 24.0, b: 0.0, a: 1.0 })).unwrap();
+                }
+                tally::take().pixels
+            };
+            let all = paint();
+            for round in 0..4 {
+                // The program may need another one in the middle of its work, or at any time after that.
+                if round % 2 > 0 {
+                    breathe();
+                }
+                assert_eq!(paint(), 0, "nothing has changed");
+                assert!(!gfx.recover() && !layers.iter().any(Layer::stale), "the device is well");
+                assert!(gfx.renew() && layers.iter().all(Layer::stale));
+                assert_eq!(paint(), all);
             }
-            tally::take().pixels
-        };
-        let all = paint();
-        for _ in 0..3 {
-            assert_eq!(paint(), 0, "nothing has changed");
-            assert!(!gfx.recover() && !layers.iter().any(Layer::stale), "the device is well");
-            assert!(gfx.renew() && layers.iter().all(Layer::stale));
-            assert_eq!(paint(), all);
-        }
-        // This is more than most can paint. Where it does not work that is noticed, even if nobody asks how it went.
-        assert!(!gfx.failed());
-        let long = gfx.layer().unwrap();
-        let fails = long.paint(40_000.0, 10.0, 1.0, |_| {}).is_err();
-        assert_eq!([long.stale(), gfx.failed(), gfx.failed()], [fails, fails, false]);
+            // This is more than most can paint. Where it does not work that is noticed, even if nobody asks how it went.
+            assert!(!gfx.failed());
+            let long = gfx.layer().unwrap();
+            let fails = long.paint(40_000.0, 10.0, 1.0, |_| {}).is_err();
+            assert_eq!([long.stale(), gfx.failed(), gfx.failed()], [fails, fails, false]);
+        });
     }
 }

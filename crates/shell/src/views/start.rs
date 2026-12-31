@@ -576,7 +576,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{paint, screen, state};
     #[test]
     fn start_in_the_middle_keeps_its_field_in_place_and_off_the_bar() {
         let mut st = state();
@@ -626,20 +626,21 @@ mod tests {
     }
     #[test]
     fn the_last_row_has_room_for_all_its_buttons() {
-        let easel = Easel::new();
-        let (mut st, ctx) = (lettered(), screen(1080.0));
-        st.cfg.search.places = true;
-        for (size, start) in [(StartSize::Small, Shows::Pins), (StartSize::Large, Shows::Pins), (StartSize::Small, Shows::Choose)] {
-            (st.cfg.search.start_size, st.start) = (size, start);
-            let (w, h) = own_size(&st, ctx);
-            let out = easel.draw(&st, ctx, (w, h), |ui| inside(ui, ui.p.area().inset(PAD, PAD)));
-            let foot: Vec<Rect> = out.spots.iter().map(|s| s.r).filter(|r| r.y > h - PAD - FOOT).collect();
-            assert_eq!(foot.len(), if start == Shows::Pins { 7 } else { 1 }, "{size:?} {start:?}: {foot:?}");
-            for (i, a) in foot.iter().enumerate() {
-                assert!(a.x >= PAD - 4.0 && a.right() <= w - PAD + 0.1, "{size:?} {start:?}: {a:?}");
-                assert!(foot[..i].iter().all(|b| a.x >= b.right() - 4.0 || a.right() - 4.0 <= b.x), "{size:?} {start:?}: {foot:?}");
+        paint(|easel| {
+            let (mut st, ctx) = (lettered(), screen(1080.0));
+            st.cfg.search.places = true;
+            for (size, start) in [(StartSize::Small, Shows::Pins), (StartSize::Large, Shows::Pins), (StartSize::Small, Shows::Choose)] {
+                (st.cfg.search.start_size, st.start) = (size, start);
+                let (w, h) = own_size(&st, ctx);
+                let out = easel.draw(&st, ctx, (w, h), |ui| inside(ui, ui.p.area().inset(PAD, PAD)));
+                let foot: Vec<Rect> = out.spots.iter().map(|s| s.r).filter(|r| r.y > h - PAD - FOOT).collect();
+                assert_eq!(foot.len(), if start == Shows::Pins { 7 } else { 1 }, "{size:?} {start:?}: {foot:?}");
+                for (i, a) in foot.iter().enumerate() {
+                    assert!(a.x >= PAD - 4.0 && a.right() <= w - PAD + 0.1, "{size:?} {start:?}: {a:?}");
+                    assert!(foot[..i].iter().all(|b| a.x >= b.right() - 4.0 || a.right() - 4.0 <= b.x), "{size:?} {start:?}: {foot:?}");
+                }
             }
-        }
+        });
     }
 
     #[test]

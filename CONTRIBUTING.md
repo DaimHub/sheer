@@ -23,6 +23,7 @@ cargo test --workspace
 ```
 
 - Logic belongs in `core`, with a test. A bug that can be tested gets a test that failed before the fix.
+- A test that paints does so within `ui::tests::paint`, or `stage::play` in `compose`: on one thread that stays, as in the program.
 - A change to a view comes with a picture: `sheer --render home out.png`, dark and light, and once with `de` or `ru`, whose texts are
   longer. It also says which texts did not fit.
 - Nothing may run while nothing happens. After a change to timers or animations, look at the processor time of an idle copy.

@@ -10,6 +10,8 @@ pub mod parts;
 pub mod play;
 pub mod reading;
 pub mod scene;
+#[cfg(any(test, feature = "stage"))]
+pub mod stage;
 pub mod tally;
 pub mod thumbs;
 

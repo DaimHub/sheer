@@ -812,7 +812,7 @@ fn bubble(ui: &mut Ui, x: &Text, para: Option<Rc<Para>>, r: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{paint, screen, state};
 
     /// Both can have something new at the same time, right next to each other.
     #[test]
@@ -828,22 +828,24 @@ mod tests {
     }
     #[test]
     fn a_message_stands_in_its_bubble() {
-        let (easel, mut st) = (Easel::new(), state());
-        for (words, rtl) in [("On the map: https://maps.example.org", false), ("على الخريطة: https://maps.example.org", true)] {
-            for (way, mirrored) in [(Way::In, false), (Way::Sent, false), (Way::In, true), (Way::Sent, true)] {
-                st.rtl = mirrored;
-                let x = Text { words: words.into(), way, ..Default::default() };
-                let out = easel.draw(&st, screen(1080.0), (500.0, 60.0), |ui| {
-                    let para = ui.p.shared().para(words, 13.5, 400, 400.0, rtl);
-                    bubble(ui, &x, para, rect(0.0, 0.0, 500.0, 60.0));
-                });
-                let [all, link] = [out.spots[0].r, out.spots[1].r];
-                assert_eq!(all.x < 1.0, (way == Way::In) != mirrored, "{words}: what comes in is where one begins to read");
-                // The text ends with the link, at the edge of the bubble. A link can be clicked a little around it.
-                let (before, behind) = (link.x - all.x, all.right() - link.right());
-                let (begins, ends) = if rtl { (behind, before) } else { (before, behind) };
-                assert!((ends - 10.0).abs() < 1.5 && begins > 50.0, "{words}: {link:?} in {all:?}");
+        paint(|easel| {
+            let mut st = state();
+            for (words, rtl) in [("On the map: https://maps.example.org", false), ("على الخريطة: https://maps.example.org", true)] {
+                for (way, mirrored) in [(Way::In, false), (Way::Sent, false), (Way::In, true), (Way::Sent, true)] {
+                    st.rtl = mirrored;
+                    let x = Text { words: words.into(), way, ..Default::default() };
+                    let out = easel.draw(&st, screen(1080.0), (500.0, 60.0), |ui| {
+                        let para = ui.p.shared().para(words, 13.5, 400, 400.0, rtl);
+                        bubble(ui, &x, para, rect(0.0, 0.0, 500.0, 60.0));
+                    });
+                    let [all, link] = [out.spots[0].r, out.spots[1].r];
+                    assert_eq!(all.x < 1.0, (way == Way::In) != mirrored, "{words}: what comes in is where one begins to read");
+                    // The text ends with the link, at the edge of the bubble. A link can be clicked a little around it.
+                    let (before, behind) = (link.x - all.x, all.right() - link.right());
+                    let (begins, ends) = if rtl { (behind, before) } else { (before, behind) };
+                    assert!((ends - 10.0).abs() < 1.5 && begins > 50.0, "{words}: {link:?} in {all:?}");
+                }
             }
-        }
+        });
     }
 }

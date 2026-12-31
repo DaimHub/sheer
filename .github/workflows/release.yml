@@ -17,6 +17,7 @@ jobs:
           - { os: windows-latest, file: sheer.exe }
           - { os: windows-11-arm, file: sheer-arm64.exe }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     # Nobody waits for a version because the one for ARM64 did not work out.
     continue-on-error: ${{ matrix.file != 'sheer.exe' }}
     permissions:
@@ -35,7 +36,12 @@ jobs:
           awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
       - run: rustup toolchain install
-      - run: cargo test --workspace --locked
+      # As in ci.yml.
+      - name: cargo test
+        timeout-minutes: 30
+        run: cargo test --workspace --locked 2>&1 | tee tests.txt
+      - if: ${{ !success() }}
+        run: bash .github/why.sh tests.txt
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
         run: test "$(target/release/sheer.exe --version | tr -d '\r')" = "Sheer ${TAG#v} (Smooth 0.7.1)"

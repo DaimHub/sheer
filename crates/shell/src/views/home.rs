@@ -792,7 +792,7 @@ pub fn day(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{paint, screen, state};
     use smooth_core::config::Edge;
     use smooth_platform::notify::Note;
 
@@ -804,41 +804,44 @@ mod tests {
 
     #[test]
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
-        let easel = Easel::new();
-        let mut st = state();
-        st.tab = Tab::Notes;
-        let clear = |out: &Out| out.spots.iter().find(|s| matches!(s.act, Act::NotesClear)).map(|s| s.r);
-        let ctx = screen(1080.0);
-        assert!(clear(&easel.draw(&st, ctx, size(&st, ctx), draw)).is_none(), "nothing to clear");
-        st.notes = notes(5);
-        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
-        let (list, total) = out.body.unwrap();
-        assert!(clear(&out).unwrap().y >= list.bottom());
-        assert!(clear(&easel.draw(&st, ctx, (list.w, total), body)).is_none(), "one is enough");
+        paint(|easel| {
+            let mut st = state();
+            st.tab = Tab::Notes;
+            let clear = |out: &Out| out.spots.iter().find(|s| matches!(s.act, Act::NotesClear)).map(|s| s.r);
+            let ctx = screen(1080.0);
+            assert!(clear(&easel.draw(&st, ctx, size(&st, ctx), draw)).is_none(), "nothing to clear");
+            st.notes = notes(5);
+            let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+            let (list, total) = out.body.unwrap();
+            assert!(clear(&out).unwrap().y >= list.bottom());
+            assert!(clear(&easel.draw(&st, ctx, (list.w, total), body)).is_none(), "one is enough");
+        });
     }
     #[test]
     fn older_ones_of_a_sender_wait_behind_the_newest() {
-        let easel = Easel::new();
-        let (ctx, mut st) = (screen(1080.0), state());
-        st.tab = Tab::Notes;
-        st.notes = notes(5);
-        assert_eq!(st.note_rows().len(), 5, "one sender needs no group");
-        st.notes[1].app = "Clock".into();
-        let shown = |st: &State| easel.draw(st, ctx, (420.0, 400.0), body).spots.iter().filter_map(|s| if let Act::NoteOpen(id) = s.act { Some(id) } else { None }).collect::<Vec<_>>();
-        assert_eq!(shown(&st), [1, 2]);
-        let all = easel.draw(&st, ctx, (420.0, 400.0), body).spots.into_iter().find_map(|s| if let Act::NotesDismiss(ids) = s.act { Some(ids) } else { None });
-        assert_eq!(all, Some(vec![1, 3, 4, 5]), "what cannot be seen goes as well");
-        st.unfolded = st.note_rows()[0].group.clone();
-        assert_eq!(shown(&st), [1, 3, 4, 5, 2]);
+        paint(|easel| {
+            let (ctx, mut st) = (screen(1080.0), state());
+            st.tab = Tab::Notes;
+            st.notes = notes(5);
+            assert_eq!(st.note_rows().len(), 5, "one sender needs no group");
+            st.notes[1].app = "Clock".into();
+            let shown = |st: &State| easel.draw(st, ctx, (420.0, 400.0), body).spots.iter().filter_map(|s| if let Act::NoteOpen(id) = s.act { Some(id) } else { None }).collect::<Vec<_>>();
+            assert_eq!(shown(&st), [1, 2]);
+            let all = easel.draw(&st, ctx, (420.0, 400.0), body).spots.into_iter().find_map(|s| if let Act::NotesDismiss(ids) = s.act { Some(ids) } else { None });
+            assert_eq!(all, Some(vec![1, 3, 4, 5]), "what cannot be seen goes as well");
+            st.unfolded = st.note_rows()[0].group.clone();
+            assert_eq!(shown(&st), [1, 3, 4, 5, 2]);
+        });
     }
     #[test]
     fn a_typed_time_has_one_button_to_start_it() {
-        let easel = Easel::new();
-        let (ctx, mut st) = (screen(1080.0), state());
-        st.drafts.insert(Field::Timer, smooth_core::edit::TextBox::new("1h 30"));
-        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
-        let buttons: Vec<_> = out.spots.iter().filter(|s| s.label == tr("Set a timer") && s.role != Role::Field).map(|s| &s.act).collect();
-        assert!(matches!(buttons[..], [Act::Submit(Field::Timer)]), "{} buttons", buttons.len());
+        paint(|easel| {
+            let (ctx, mut st) = (screen(1080.0), state());
+            st.drafts.insert(Field::Timer, smooth_core::edit::TextBox::new("1h 30"));
+            let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+            let buttons: Vec<_> = out.spots.iter().filter(|s| s.label == tr("Set a timer") && s.role != Role::Field).map(|s| &s.act).collect();
+            assert!(matches!(buttons[..], [Act::Submit(Field::Timer)]), "{} buttons", buttons.len());
+        });
     }
     #[test]
     fn the_list_grows_with_what_waits_in_it() {
@@ -857,71 +860,74 @@ mod tests {
     }
     #[test]
     fn every_event_of_a_full_day_can_be_reached() {
-        let easel = Easel::new();
-        let mut st = state();
-        st.own = (8..15).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60), every: None }).collect();
-        let ctx = screen(1080.0);
-        let (list, total) = easel.draw(&st, ctx, size(&st, ctx), draw).side.unwrap();
-        assert_eq!((list.h, total), (4.0 * EVENT, 7.0 * EVENT));
-        let rows = easel.draw(&st, ctx, (list.w, total), day).spots;
-        assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
+        paint(|easel| {
+            let mut st = state();
+            st.own = (8..15).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60), every: None }).collect();
+            let ctx = screen(1080.0);
+            let (list, total) = easel.draw(&st, ctx, size(&st, ctx), draw).side.unwrap();
+            assert_eq!((list.h, total), (4.0 * EVENT, 7.0 * EVENT));
+            let rows = easel.draw(&st, ctx, (list.w, total), day).spots;
+            assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
+        });
     }
     #[test]
     fn the_month_of_the_clock_keeps_its_height() {
-        let easel = Easel::new();
-        let mut st = state();
-        for h in [1080.0, 617.0, 540.0] {
-            let ctx = screen(h);
-            // Four, five and six weeks.
-            let tall: Vec<f32> = [(2027, 2), (2026, 9), (2026, 8)]
-                .map(|(y, m)| {
-                    st.day = smooth_core::date::Date::new(y, m, 1);
-                    month_size(&st, ctx).1
-                })
-                .into();
-            assert!(tall.iter().all(|t| *t == tall[0] && *t <= crate::layout::room(&st, ctx)), "{tall:?} on {h}");
-            let out = easel.draw(&st, ctx, month_size(&st, ctx), month);
-            assert_eq!(out.spots.iter().filter(|s| matches!(s.role, Role::Radio(_))).count(), 42);
-            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda)) && s.r.bottom() <= tall[0]));
-        }
+        paint(|easel| {
+            let mut st = state();
+            for h in [1080.0, 617.0, 540.0] {
+                let ctx = screen(h);
+                // Four, five and six weeks.
+                let tall: Vec<f32> = [(2027, 2), (2026, 9), (2026, 8)]
+                    .map(|(y, m)| {
+                        st.day = smooth_core::date::Date::new(y, m, 1);
+                        month_size(&st, ctx).1
+                    })
+                    .into();
+                assert!(tall.iter().all(|t| *t == tall[0] && *t <= crate::layout::room(&st, ctx)), "{tall:?} on {h}");
+                let out = easel.draw(&st, ctx, month_size(&st, ctx), month);
+                assert_eq!(out.spots.iter().filter(|s| matches!(s.role, Role::Radio(_))).count(), 42);
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda)) && s.r.bottom() <= tall[0]));
+            }
+        });
     }
     #[test]
     fn a_new_event_can_be_typed_on_a_low_screen() {
-        let easel = Easel::new();
-        let mut st = state();
-        // Six weeks, and more on that day than is ever shown.
-        st.day = smooth_core::date::Date::new(2026, 8, 14);
-        st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60), every: None }).collect();
-        st.track = Some(smooth_platform::media::Track {
-            app: String::new(),
-            title: "Song".into(),
-            artist: String::new(),
-            cover: None,
-            playing: false,
-            position: 0.0,
-            duration: 60.0,
-            at: std::time::Instant::now(),
-            can_next: false,
-            can_prev: false,
-            can_seek: false,
-            source: Some(0),
-            sources: 1,
-        });
-        // 1080 lines at 100, 125, 150, 175 and 200 %, and a small laptop.
-        for h in [1080.0, 864.0, 768.0, 720.0, 617.0, 540.0] {
-            for (month, floating, edge) in [false, true].into_iter().flat_map(|m| [(m, false, Edge::Bottom), (m, true, Edge::Bottom), (m, false, Edge::Left)]) {
-                (st.month, st.cfg.bar.floating_panels, st.cfg.bar.edge) = (month, floating, edge);
-                let ctx = screen(h);
-                assert!(month || !crowded_out(&st, ctx), "only the month takes the place of the list");
-                if !month && h < 730.0 {
-                    continue;
+        paint(|easel| {
+            let mut st = state();
+            // Six weeks, and more on that day than is ever shown.
+            st.day = smooth_core::date::Date::new(2026, 8, 14);
+            st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60), every: None }).collect();
+            st.track = Some(smooth_platform::media::Track {
+                app: String::new(),
+                title: "Song".into(),
+                artist: String::new(),
+                cover: None,
+                playing: false,
+                position: 0.0,
+                duration: 60.0,
+                at: std::time::Instant::now(),
+                can_next: false,
+                can_prev: false,
+                can_seek: false,
+                source: Some(0),
+                sources: 1,
+            });
+            // 1080 lines at 100, 125, 150, 175 and 200 %, and a small laptop.
+            for h in [1080.0, 864.0, 768.0, 720.0, 617.0, 540.0] {
+                for (month, floating, edge) in [false, true].into_iter().flat_map(|m| [(m, false, Edge::Bottom), (m, true, Edge::Bottom), (m, false, Edge::Left)]) {
+                    (st.month, st.cfg.bar.floating_panels, st.cfg.bar.edge) = (month, floating, edge);
+                    let ctx = screen(h);
+                    assert!(month || !crowded_out(&st, ctx), "only the month takes the place of the list");
+                    if !month && h < 730.0 {
+                        continue;
+                    }
+                    let (w, tall) = size(&st, ctx);
+                    let field = easel.draw(&st, ctx, (w, tall), draw).spots.into_iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
+                    let room = crate::layout::room(&st, ctx);
+                    // Beside a floating bar the lowest screen cuts a little of its edge.
+                    assert!(field.h >= 36.0 && field.bottom() <= tall && field.bottom() - 8.0 <= room, "{field:?} in {tall} of {room} on {h}, month: {month}");
                 }
-                let (w, tall) = size(&st, ctx);
-                let field = easel.draw(&st, ctx, (w, tall), draw).spots.into_iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
-                let room = crate::layout::room(&st, ctx);
-                // Beside a floating bar the lowest screen cuts a little of its edge.
-                assert!(field.h >= 36.0 && field.bottom() <= tall && field.bottom() - 8.0 <= room, "{field:?} in {tall} of {room} on {h}, month: {month}");
             }
-        }
+        });
     }
 }

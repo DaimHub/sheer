@@ -2177,7 +2177,7 @@ pub fn code(ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::state::tests::track;
-    use crate::ui::tests::{screen, state, Easel};
+    use crate::ui::tests::{paint, screen, state};
     use smooth_platform::desks::Desk as Virtual;
     use std::time::{Duration, Instant};
 
@@ -2236,18 +2236,20 @@ mod tests {
     }
     #[test]
     fn an_upright_date_begins_with_the_sign_of_what_goes_on() {
-        let (easel, mut st) = (Easel::new(), state());
-        st.cfg.bar.edge = Edge::Left;
-        // What is told next to it belongs to that one part, see `overlay::SIGN`.
-        let first = |st: &State| easel.draw(st, screen(1080.0), (H, 400.0), |ui| draw(ui, Island::Status)).spots[0].label.clone();
-        assert_eq!((st.rests(), first(&st)), (Live::Idle, tr("Home").into()));
-        st.track = Some(track("player", true));
-        assert_eq!((st.rests(), first(&st)), (Live::Media, leads(&st, &Live::Media).unwrap().0));
-        st.timer = Some(Timer { ends: Instant::now() + Duration::from_secs(60), total: 60, paused: None, focus: false });
-        assert_eq!((st.rests(), first(&st)), (Live::Timer, tr("Timer").into()));
-        // The volume is only there for a moment, and has no sign.
-        st.volume_until = soon();
-        assert_eq!((st.beside(screen(1080.0).monitor), first(&st)), (Some(Live::Volume), tr("Timer").into()));
+        paint(|easel| {
+            let mut st = state();
+            st.cfg.bar.edge = Edge::Left;
+            // What is told next to it belongs to that one part, see `overlay::SIGN`.
+            let first = |st: &State| easel.draw(st, screen(1080.0), (H, 400.0), |ui| draw(ui, Island::Status)).spots[0].label.clone();
+            assert_eq!((st.rests(), first(&st)), (Live::Idle, tr("Home").into()));
+            st.track = Some(track("player", true));
+            assert_eq!((st.rests(), first(&st)), (Live::Media, leads(&st, &Live::Media).unwrap().0));
+            st.timer = Some(Timer { ends: Instant::now() + Duration::from_secs(60), total: 60, paused: None, focus: false });
+            assert_eq!((st.rests(), first(&st)), (Live::Timer, tr("Timer").into()));
+            // The volume is only there for a moment, and has no sign.
+            st.volume_until = soon();
+            assert_eq!((st.beside(screen(1080.0).monitor), first(&st)), (Some(Live::Volume), tr("Timer").into()));
+        });
     }
     #[test]
     fn the_house_says_something_only_if_it_is_asked_to() {

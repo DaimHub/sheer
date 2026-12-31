@@ -3,7 +3,7 @@
 What is under a version here becomes the text of its release, and what the program shows before an update and after it. So it is
 written for those who use Sheer: what they will notice, in plain words, and what most of them will notice first.
 
-## 1.2.4
+## 1.2.5
 
 ### Faster
 

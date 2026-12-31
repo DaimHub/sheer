@@ -1687,7 +1687,7 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{lots, screen, state, Easel};
+    use crate::ui::tests::{lots, paint, screen, state};
     #[test]
     fn a_conversation_keeps_its_place() {
         // At the end a new message pushes the others up.
@@ -1714,152 +1714,171 @@ mod tests {
     /// it is on what is pointed at, as large and as round as that, and nowhere else.
     #[test]
     fn the_light_never_jumps() {
-        use crate::state::{Page as Topic, Quick};
-        use smooth_core::config::Island;
-        let (easel, mut below) = (Easel::new(), lots());
-        let (gfx, st) = (easel.gfx(), crate::render::full(Default::default()));
-        let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
-        let islands = [Island::Apps, Island::Status, Island::Tray, Island::Cpu].map(What::Island);
-        let panels =
-            [What::Top, What::Start, What::Home, What::Clips, What::Mail, What::Memos, What::Calendar, What::Player, What::Quick(Quick::Main), What::Settings(Topic::Look), What::Settings(Topic::Bar)];
-        let (mut moved, mut dark) = (0, 0);
-        for (what, scale) in islands.into_iter().chain(panels).flat_map(|w| [(w.clone(), 1.0), (w, 1.5)]) {
-            let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
-            let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
-            let mut s = Surface::new(&cx, &style, (1920.0, 1080.0), &what, rect(0.0, 0.0, w, h), (0.5, 1.0)).unwrap();
-            let (places, mut now, mut i) = (s.page.order(), Instant::now(), 0);
-            if places.is_empty() {
-                continue;
-            }
-            for step in 0..200 {
-                now += Duration::from_millis([2, 7, 16, 40, 90, 400][below(6)]);
-                i = match below(4) {
-                    0 => below(places.len()),
-                    1 => i,
-                    _ => (i + 1) % places.len(),
-                };
-                let p = (below(6) > 0).then_some(places[i]);
-                let was = lit(&s.page, now);
-                s.page.hover_at(&cx, p, now).unwrap();
-                let is = lit(&s.page, now);
-                assert!(was.len() == is.len() && was.iter().all(|a| is.iter().any(|b| alike(*a, *b))), "{what:?} at {scale}, step {step}: {was:?} becomes {is:?}");
-                let to = p.and_then(|p| s.page.spot(p)).and_then(|s| Some((px(s.r, scale), s.glow? * scale)));
-                let there = lit(&s.page, now + Duration::from_millis(500));
-                match to {
-                    Some((r, q)) => {
-                        assert!(there.len() == 1 && alike(there[0], (r, q.min(r.w / 2.0).min(r.h / 2.0), 1.0)), "{what:?} at {scale}, step {step}: {there:?} instead of {r:?} {q}");
-                        moved += 1;
-                    }
-                    None => {
-                        assert!(there.is_empty(), "{what:?} at {scale}, step {step}: nothing is pointed at, and there is light on {there:?}");
-                        dark += 1;
+        paint(|easel| {
+            use crate::state::{Page as Topic, Quick};
+            use smooth_core::config::Island;
+            let mut below = lots();
+            let (gfx, st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            let islands = [Island::Apps, Island::Status, Island::Tray, Island::Cpu].map(What::Island);
+            let panels = [
+                What::Top,
+                What::Start,
+                What::Home,
+                What::Clips,
+                What::Mail,
+                What::Memos,
+                What::Calendar,
+                What::Player,
+                What::Quick(Quick::Main),
+                What::Settings(Topic::Look),
+                What::Settings(Topic::Bar),
+            ];
+            let (mut moved, mut dark) = (0, 0);
+            for (what, scale) in islands.into_iter().chain(panels).flat_map(|w| [(w.clone(), 1.0), (w, 1.5)]) {
+                easel.breathe();
+                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
+                let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
+                let mut s = Surface::new(&cx, &style, (1920.0, 1080.0), &what, rect(0.0, 0.0, w, h), (0.5, 1.0)).unwrap();
+                let (places, mut now, mut i) = (s.page.order(), Instant::now(), 0);
+                if places.is_empty() {
+                    continue;
+                }
+                for step in 0..200 {
+                    now += Duration::from_millis([2, 7, 16, 40, 90, 400][below(6)]);
+                    i = match below(4) {
+                        0 => below(places.len()),
+                        1 => i,
+                        _ => (i + 1) % places.len(),
+                    };
+                    let p = (below(6) > 0).then_some(places[i]);
+                    let was = lit(&s.page, now);
+                    s.page.hover_at(&cx, p, now).unwrap();
+                    let is = lit(&s.page, now);
+                    assert!(was.len() == is.len() && was.iter().all(|a| is.iter().any(|b| alike(*a, *b))), "{what:?} at {scale}, step {step}: {was:?} becomes {is:?}");
+                    let to = p.and_then(|p| s.page.spot(p)).and_then(|s| Some((px(s.r, scale), s.glow? * scale)));
+                    let there = lit(&s.page, now + Duration::from_millis(500));
+                    match to {
+                        Some((r, q)) => {
+                            assert!(there.len() == 1 && alike(there[0], (r, q.min(r.w / 2.0).min(r.h / 2.0), 1.0)), "{what:?} at {scale}, step {step}: {there:?} instead of {r:?} {q}");
+                            moved += 1;
+                        }
+                        None => {
+                            assert!(there.is_empty(), "{what:?} at {scale}, step {step}: nothing is pointed at, and there is light on {there:?}");
+                            dark += 1;
+                        }
                     }
                 }
             }
-        }
-        assert!(moved > 2000 && dark > 500, "{moved} {dark}");
+            assert!(moved > 2000 && dark > 500, "{moved} {dark}");
+        });
     }
     /// From each sign of the status bar to the next one, whatever they are and however they stand together: the same light glides there,
     /// and is never less than whole.
     #[test]
     fn the_light_glides_along_the_status_bar() {
-        use smooth_core::config::Isles;
-        use smooth_core::signs::Sign;
-        let easel = Easel::new();
-        let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
-        let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
-        st.cfg.bar.status_bar = true;
-        let mut pairs = 0;
-        for (isles, scale) in Isles::ALL.iter().flat_map(|i| [(*i, 1.0), (*i, 1.5)]) {
-            st.cfg.status.isles = isles;
-            for signs in [[Sign::ALL[..6].to_vec(), vec![], Sign::ALL[6..].to_vec()], [vec![], Sign::ALL.to_vec(), vec![]]] {
-                st.cfg.status.signs = signs;
-                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
-                let r = views::top::place(&st, 1920.0);
-                let mut s = Surface::new(&cx, &style, (1920.0, 1080.0), &What::Top, r, (0.5, 0.0)).unwrap();
-                let mut all: Vec<_> = s.page.order().into_iter().filter_map(|p| s.page.spot(p).filter(|s| s.glow.is_some()).map(|s| (p, s.r))).collect();
-                all.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
-                assert!(all.len() > 8, "{} at {isles:?}", all.len());
-                let mut now = Instant::now();
-                for (a, b) in all.iter().zip(&all[1..]).filter(|(a, b)| b.1.x - a.1.right() < 40.0) {
-                    assert!(b.1.x >= a.1.right() - 0.01, "at {isles:?} the light of one reaches over the next: {:?} {:?}", a.1, b.1);
-                    for (from, to) in [(a, b), (b, a)] {
-                        now += Duration::from_secs(1);
-                        s.page.hover_at(&cx, Some(from.0), now).unwrap();
-                        now += Duration::from_secs(1);
-                        s.page.hover_at(&cx, Some(to.0), now).unwrap();
-                        for ms in (0..400).step_by(20) {
-                            let seen = lit(&s.page, now + Duration::from_millis(ms));
-                            assert!(seen.len() == 1 && seen[0].2 > 0.99, "from {:?} to {:?} at {isles:?}, after {ms} ms: {seen:?}", from.1, to.1);
+        paint(|easel| {
+            use smooth_core::config::Isles;
+            use smooth_core::signs::Sign;
+            let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            st.cfg.bar.status_bar = true;
+            let mut pairs = 0;
+            for (isles, scale) in Isles::ALL.iter().flat_map(|i| [(*i, 1.0), (*i, 1.5)]) {
+                easel.breathe();
+                st.cfg.status.isles = isles;
+                for signs in [[Sign::ALL[..6].to_vec(), vec![], Sign::ALL[6..].to_vec()], [vec![], Sign::ALL.to_vec(), vec![]]] {
+                    st.cfg.status.signs = signs;
+                    let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
+                    let r = views::top::place(&st, 1920.0);
+                    let mut s = Surface::new(&cx, &style, (1920.0, 1080.0), &What::Top, r, (0.5, 0.0)).unwrap();
+                    let mut all: Vec<_> = s.page.order().into_iter().filter_map(|p| s.page.spot(p).filter(|s| s.glow.is_some()).map(|s| (p, s.r))).collect();
+                    all.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+                    assert!(all.len() > 8, "{} at {isles:?}", all.len());
+                    let mut now = Instant::now();
+                    for (a, b) in all.iter().zip(&all[1..]).filter(|(a, b)| b.1.x - a.1.right() < 40.0) {
+                        assert!(b.1.x >= a.1.right() - 0.01, "at {isles:?} the light of one reaches over the next: {:?} {:?}", a.1, b.1);
+                        for (from, to) in [(a, b), (b, a)] {
+                            now += Duration::from_secs(1);
+                            s.page.hover_at(&cx, Some(from.0), now).unwrap();
+                            now += Duration::from_secs(1);
+                            s.page.hover_at(&cx, Some(to.0), now).unwrap();
+                            for ms in (0..400).step_by(20) {
+                                let seen = lit(&s.page, now + Duration::from_millis(ms));
+                                assert!(seen.len() == 1 && seen[0].2 > 0.99, "from {:?} to {:?} at {isles:?}, after {ms} ms: {seen:?}", from.1, to.1);
+                            }
+                            pairs += 1;
                         }
-                        pairs += 1;
                     }
                 }
             }
-        }
-        assert!(pairs > 100, "{pairs}");
+            assert!(pairs > 100, "{pairs}");
+        });
     }
     /// The bar grows, a list gets shorter, the colours change, all of that under the pointer: what is lit stays lit wherever it gets to,
     /// and the light goes along. Where it has gone, the light goes out.
     #[test]
     fn the_light_stays_on_what_is_pointed_at() {
-        use crate::state::Page as Topic;
-        use smooth_core::config::Island;
-        let (easel, mut below) = (Easel::new(), lots());
-        let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
-        let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
-        let (tasks, clips) = (st.tasks.clone(), st.clips.clone());
-        let (mut kept, mut gone) = (0, 0);
-        for (what, scale) in [What::Island(Island::Apps), What::Clips, What::Settings(Topic::Look), What::Home].into_iter().flat_map(|w| [(w.clone(), 1.0), (w, 1.5)]) {
-            let mut s = None::<Surface>;
-            for step in 0..30 {
-                let on = |s: &Page, below: &mut dyn FnMut(usize) -> usize| {
-                    let all: Vec<_> = s.order().into_iter().filter(|p| s.spot(*p).is_some_and(|s| s.glow.is_some())).collect();
-                    all[below(all.len())]
-                };
-                // Somebody has been pointing at it for a while.
-                let at = s.as_ref().map(|s: &Surface| on(&s.page, &mut below));
-                let seen = at.map(|p| {
-                    let cx = Cx { gfx, st: &st, motion: Motion { reduced: true, ..Default::default() }, ctx: around(), scale, lens: &lens, shelf: &shelf };
-                    let page = &mut s.as_mut().unwrap().page;
-                    page.hover(&cx, Some(p)).unwrap();
-                    page.spot(p).unwrap().label.clone()
-                });
-                // Some of the others go, or all of them are back.
-                match below(4) {
-                    0 => st.tasks = tasks.iter().filter(|_| st.tasks.len() < tasks.len() || below(3) == 0).cloned().collect(),
-                    1 => st.clips = clips.iter().filter(|_| st.clips.len() < clips.len() || below(3) == 0).cloned().collect(),
-                    2 => st.mix(!st.pal.dark, st.accent),
-                    _ => {}
-                }
-                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
-                let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
-                let r = rect(960.0 - w / 2.0, 100.0, w, h - 30.0 * below(3) as f32);
-                let (Some(s), Some(name)) = (&mut s, seen) else {
-                    s = Some(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap());
-                    continue;
-                };
-                if below(3) == 0 {
-                    s.redo(&cx, &style).unwrap();
-                }
-                s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
-                let now = Instant::now();
-                let (is, there) = (lit(&s.page, now), lit(&s.page, now + Duration::from_millis(500)));
-                match &s.page.on {
-                    Some((p, now)) => {
-                        assert_eq!(*now, name, "{what:?}, step {step}");
-                        assert!(is.iter().any(|l| l.2 > 0.5), "{what:?}, step {step}: it has gone dark on {name}: {is:?}");
-                        assert!(there.len() == 1 && there[0].0 == px(s.page.spot(*p).unwrap().r, scale), "{what:?}, step {step}: {there:?} instead of {name}");
-                        kept += 1;
+        paint(|easel| {
+            use crate::state::Page as Topic;
+            use smooth_core::config::Island;
+            let mut below = lots();
+            let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            let (tasks, clips) = (st.tasks.clone(), st.clips.clone());
+            let (mut kept, mut gone) = (0, 0);
+            for (what, scale) in [What::Island(Island::Apps), What::Clips, What::Settings(Topic::Look), What::Home].into_iter().flat_map(|w| [(w.clone(), 1.0), (w, 1.5)]) {
+                let mut s = None::<Surface>;
+                for step in 0..30 {
+                    easel.breathe();
+                    let on = |s: &Page, below: &mut dyn FnMut(usize) -> usize| {
+                        let all: Vec<_> = s.order().into_iter().filter(|p| s.spot(*p).is_some_and(|s| s.glow.is_some())).collect();
+                        all[below(all.len())]
+                    };
+                    // Somebody has been pointing at it for a while.
+                    let at = s.as_ref().map(|s: &Surface| on(&s.page, &mut below));
+                    let seen = at.map(|p| {
+                        let cx = Cx { gfx, st: &st, motion: Motion { reduced: true, ..Default::default() }, ctx: around(), scale, lens: &lens, shelf: &shelf };
+                        let page = &mut s.as_mut().unwrap().page;
+                        page.hover(&cx, Some(p)).unwrap();
+                        page.spot(p).unwrap().label.clone()
+                    });
+                    // Some of the others go, or all of them are back.
+                    match below(4) {
+                        0 => st.tasks = tasks.iter().filter(|_| st.tasks.len() < tasks.len() || below(3) == 0).cloned().collect(),
+                        1 => st.clips = clips.iter().filter(|_| st.clips.len() < clips.len() || below(3) == 0).cloned().collect(),
+                        2 => st.mix(!st.pal.dark, st.accent),
+                        _ => {}
                     }
-                    None => {
-                        assert!(there.is_empty(), "{what:?}, step {step}: {name} has gone, and its light has not");
-                        gone += 1;
+                    let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: around(), scale, lens: &lens, shelf: &shelf };
+                    let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
+                    let r = rect(960.0 - w / 2.0, 100.0, w, h - 30.0 * below(3) as f32);
+                    let (Some(s), Some(name)) = (&mut s, seen) else {
+                        s = Some(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap());
+                        continue;
+                    };
+                    if below(3) == 0 {
+                        s.redo(&cx, &style).unwrap();
+                    }
+                    s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
+                    let now = Instant::now();
+                    let (is, there) = (lit(&s.page, now), lit(&s.page, now + Duration::from_millis(500)));
+                    match &s.page.on {
+                        Some((p, now)) => {
+                            assert_eq!(*now, name, "{what:?}, step {step}");
+                            assert!(is.iter().any(|l| l.2 > 0.5), "{what:?}, step {step}: it has gone dark on {name}: {is:?}");
+                            assert!(there.len() == 1 && there[0].0 == px(s.page.spot(*p).unwrap().r, scale), "{what:?}, step {step}: {there:?} instead of {name}");
+                            kept += 1;
+                        }
+                        None => {
+                            assert!(there.is_empty(), "{what:?}, step {step}: {name} has gone, and its light has not");
+                            gone += 1;
+                        }
                     }
                 }
             }
-        }
-        assert!(kept > 150 && gone > 3, "{kept} {gone}");
+            assert!(kept > 150 && gone > 3, "{kept} {gone}");
+        });
     }
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
@@ -1880,76 +1899,79 @@ mod tests {
     /// What is painted is always what a list would show that has only just come, and rows that were there are not painted again.
     #[test]
     fn a_list_of_another_length_is_painted_only_where_it_differs() {
-        use std::cell::RefCell;
-        const ROW: f32 = 37.0;
-        thread_local! {
-            static ROWS: RefCell<Vec<usize>> = const { RefCell::new(vec![]) };
-        }
-        fn rows(ui: &mut Ui, _: &What) {
-            ROWS.with_borrow(|all| {
-                for (i, n) in all.iter().enumerate() {
-                    let r = rect(0.0, i as f32 * ROW, 260.0, ROW);
-                    ui.p.fill(r.inset(2.0, 2.0), 6.0, ui.c.text.alpha((n % 7) as f32 / 9.0));
-                    ui.text(&format!("Row {n}"), r, 13.0, 400, ui.c.text);
-                }
-            })
-        }
-        let (easel, mut below) = (Easel::new(), lots());
-        let (gfx, st) = (easel.gfx(), state());
-        let (lens, shelf, what) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), What::Home);
-        smooth_compose::tally::count(true);
-        for scale in [1.0, 1.25, 1.5, 2.2] {
-            let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale, lens: &lens, shelf: &shelf };
-            let host = gfx.compositor.CreateContainerVisual().unwrap();
-            let area = rect(0.0, 0.0, 260.0, 400.0);
-            let total = || ROWS.with_borrow(|all| (all.len() as f32 * ROW).max(1.0));
-            let new = |scroll: f32| {
-                let mut b = Body::new(&cx, &host, rows, area, total()).unwrap();
-                b.begin(&cx, scroll).unwrap();
-                b.paint(&cx, &what, true).unwrap();
-                b
-            };
-            ROWS.set((0..30).collect());
-            let mut b = new(0.0);
-            for step in 0..60 {
-                let was = ROWS.with_borrow(Vec::clone);
-                let strips: Vec<(i32, f32)> = b.strips.keys().map(|i| (*i, strip(*i, b.total, scale).1)).collect();
-                match below(6) {
-                    // At its end or somewhere in the middle there are some more, or some less.
-                    0..4 => ROWS.with_borrow_mut(|all| {
-                        let at = if below(3) > 0 { all.len() } else { below(all.len() + 1) };
-                        if below(2) == 0 {
-                            all.splice(at..at, (0..below(20)).map(|i| 1000 * (step + 1) + i));
-                        } else {
-                            all.drain(at.saturating_sub(below(20))..at);
-                        }
-                    }),
-                    4 => ROWS.with_borrow_mut(|all| all.iter_mut().skip(below(9)).step_by(11).for_each(|n| *n += 1)),
-                    _ => b.go(&cx, &what, below(1500) as f32, None).unwrap(),
-                }
-                smooth_compose::tally::take();
-                if total() != b.total {
-                    b.stretch(&cx, total()).unwrap();
-                }
-                b.paint(&cx, &what, true).unwrap();
-                let painted = smooth_compose::tally::take().pixels as f32 / (scale * scale);
-                let f = new(b.scroll);
-                assert!(b.strips.keys().eq(f.strips.keys()), "step {step} at {scale}: {:?} instead of {:?}", b.strips.keys(), f.strips.keys());
-                for (i, l) in &b.strips {
-                    assert!(l.same(&f.strips[i]), "step {step} at {scale}: strip {i} is not what a new one is");
-                    let soft = |l: &Layer| l.visual.Brush().unwrap().cast::<windows::UI::Composition::CompositionMaskBrush>().is_ok();
-                    assert_eq!(soft(l), soft(&f.strips[i]), "step {step} at {scale}: strip {i} fades where nothing goes on, or does not");
-                }
-                // What may be painted: strips that were not there or have grown, and rows that differ, with some room for what is painted
-                // together because it lies close to each other, and for the edge where the list ended.
-                let now = ROWS.with_borrow(Vec::clone);
-                let differ = (0..now.len().max(was.len())).filter(|i| now.get(*i) != was.get(*i)).count() as f32 * ROW * area.w;
-                let high = |i: &i32| strip(*i, b.total, scale).1;
-                let fresh = b.strips.keys().filter(|i| strips.iter().all(|s| s.0 != **i || s.1 + 1.0 < high(i))).map(|i| high(i) * area.w).sum::<f32>();
-                assert!(painted <= (differ * 2.0 + fresh) * 1.02 + 4.0 * area.w, "step {step} at {scale}: {painted} painted for {differ} and {fresh}");
+        paint(|easel| {
+            use std::cell::RefCell;
+            const ROW: f32 = 37.0;
+            thread_local! {
+                static ROWS: RefCell<Vec<usize>> = const { RefCell::new(vec![]) };
             }
-        }
-        smooth_compose::tally::count(false);
+            fn rows(ui: &mut Ui, _: &What) {
+                ROWS.with_borrow(|all| {
+                    for (i, n) in all.iter().enumerate() {
+                        let r = rect(0.0, i as f32 * ROW, 260.0, ROW);
+                        ui.p.fill(r.inset(2.0, 2.0), 6.0, ui.c.text.alpha((n % 7) as f32 / 9.0));
+                        ui.text(&format!("Row {n}"), r, 13.0, 400, ui.c.text);
+                    }
+                })
+            }
+            let mut below = lots();
+            let (gfx, st) = (easel.gfx(), state());
+            let (lens, shelf, what) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), What::Home);
+            smooth_compose::tally::count(true);
+            for scale in [1.0, 1.25, 1.5, 2.2] {
+                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale, lens: &lens, shelf: &shelf };
+                let host = gfx.compositor.CreateContainerVisual().unwrap();
+                let area = rect(0.0, 0.0, 260.0, 400.0);
+                let total = || ROWS.with_borrow(|all| (all.len() as f32 * ROW).max(1.0));
+                let new = |scroll: f32| {
+                    let mut b = Body::new(&cx, &host, rows, area, total()).unwrap();
+                    b.begin(&cx, scroll).unwrap();
+                    b.paint(&cx, &what, true).unwrap();
+                    b
+                };
+                ROWS.set((0..30).collect());
+                let mut b = new(0.0);
+                for step in 0..60 {
+                    easel.breathe();
+                    let was = ROWS.with_borrow(Vec::clone);
+                    let strips: Vec<(i32, f32)> = b.strips.keys().map(|i| (*i, strip(*i, b.total, scale).1)).collect();
+                    match below(6) {
+                        // At its end or somewhere in the middle there are some more, or some less.
+                        0..4 => ROWS.with_borrow_mut(|all| {
+                            let at = if below(3) > 0 { all.len() } else { below(all.len() + 1) };
+                            if below(2) == 0 {
+                                all.splice(at..at, (0..below(20)).map(|i| 1000 * (step + 1) + i));
+                            } else {
+                                all.drain(at.saturating_sub(below(20))..at);
+                            }
+                        }),
+                        4 => ROWS.with_borrow_mut(|all| all.iter_mut().skip(below(9)).step_by(11).for_each(|n| *n += 1)),
+                        _ => b.go(&cx, &what, below(1500) as f32, None).unwrap(),
+                    }
+                    smooth_compose::tally::take();
+                    if total() != b.total {
+                        b.stretch(&cx, total()).unwrap();
+                    }
+                    b.paint(&cx, &what, true).unwrap();
+                    let painted = smooth_compose::tally::take().pixels as f32 / (scale * scale);
+                    let f = new(b.scroll);
+                    assert!(b.strips.keys().eq(f.strips.keys()), "step {step} at {scale}: {:?} instead of {:?}", b.strips.keys(), f.strips.keys());
+                    for (i, l) in &b.strips {
+                        assert!(l.same(&f.strips[i]), "step {step} at {scale}: strip {i} is not what a new one is");
+                        let soft = |l: &Layer| l.visual.Brush().unwrap().cast::<windows::UI::Composition::CompositionMaskBrush>().is_ok();
+                        assert_eq!(soft(l), soft(&f.strips[i]), "step {step} at {scale}: strip {i} fades where nothing goes on, or does not");
+                    }
+                    // What may be painted: strips that were not there or have grown, and rows that differ, with some room for what is painted
+                    // together because it lies close to each other, and for the edge where the list ended.
+                    let now = ROWS.with_borrow(Vec::clone);
+                    let differ = (0..now.len().max(was.len())).filter(|i| now.get(*i) != was.get(*i)).count() as f32 * ROW * area.w;
+                    let high = |i: &i32| strip(*i, b.total, scale).1;
+                    let fresh = b.strips.keys().filter(|i| strips.iter().all(|s| s.0 != **i || s.1 + 1.0 < high(i))).map(|i| high(i) * area.w).sum::<f32>();
+                    assert!(painted <= (differ * 2.0 + fresh) * 1.02 + 4.0 * area.w, "step {step} at {scale}: {painted} painted for {differ} and {fresh}");
+                }
+            }
+            smooth_compose::tally::count(false);
+        });
     }
 
     /// The bar is painted again for many reasons, and few of them have to do with where its icons are. Whatever has happened: each
@@ -1957,70 +1979,73 @@ mod tests {
     /// of Start turns around its middle, also where a picture was before.
     #[test]
     fn every_icon_is_sent_to_its_place() {
-        use smooth_core::config::{Bar, Island};
-        let (easel, mut below) = (Easel::new(), lots());
-        let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
-        let (all, what) = (st.tasks.clone(), What::Island(Island::Apps));
-        assert!(all.len() > 4);
-        st.icons.borrow_mut().insert("picture".into(), Some(smooth_compose::Bitmap::new(1, 1, vec![255; 4])));
-        let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
-        for scale in [1.0, 1.5] {
-            let (ctx, mut x, mut s, mut sent) = (screen(1080.0), 700.0, None::<Surface>, 0);
-            for step in 0..120 {
-                match below(10) {
-                    0 => st.tasks = all.iter().filter(|_| below(4) > 0).cloned().collect(),
-                    1 if !st.tasks.is_empty() => st.tasks.rotate_left(1),
-                    2 => x = 600.0 + below(200) as f32,
-                    3 => st.wins.rotate_left(1),
-                    4 => st.cfg.bar.icon_size = [20.0, 26.0, 34.0][below(3)],
-                    5 => {
-                        if st.cfg.bar.icons.remove(Bar::START).is_none() {
-                            st.cfg.bar.icons.insert(Bar::START.into(), "picture".into());
+        paint(|easel| {
+            use smooth_core::config::{Bar, Island};
+            let mut below = lots();
+            let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (all, what) = (st.tasks.clone(), What::Island(Island::Apps));
+            assert!(all.len() > 4);
+            st.icons.borrow_mut().insert("picture".into(), Some(smooth_compose::Bitmap::new(1, 1, vec![255; 4])));
+            let (lens, shelf, style) = (Lens::new(gfx).unwrap(), Pages::new(ROOM), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            for scale in [1.0, 1.5] {
+                let (ctx, mut x, mut s, mut sent) = (screen(1080.0), 700.0, None::<Surface>, 0);
+                for step in 0..120 {
+                    easel.breathe();
+                    match below(10) {
+                        0 => st.tasks = all.iter().filter(|_| below(4) > 0).cloned().collect(),
+                        1 if !st.tasks.is_empty() => st.tasks.rotate_left(1),
+                        2 => x = 600.0 + below(200) as f32,
+                        3 => st.wins.rotate_left(1),
+                        4 => st.cfg.bar.icon_size = [20.0, 26.0, 34.0][below(3)],
+                        5 => {
+                            if st.cfg.bar.icons.remove(Bar::START).is_none() {
+                                st.cfg.bar.icons.insert(Bar::START.into(), "picture".into());
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx, scale, lens: &lens, shelf: &shelf };
-                let (w, h) = views::bar::size(&st, &gfx.shared, ctx, Island::Apps);
-                let r = rect(x, 1030.0, w, h);
-                let s = match &mut s {
-                    Some(s) => {
-                        let before: HashMap<_, _> = s.page.sprites.values().map(|l| (l.sprite.key.clone(), l.sent.get())).collect();
-                        s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
-                        sent += s.page.sprites.values().filter(|l| before.get(&l.sprite.key) != Some(&l.sent.get())).count();
-                        s
-                    }
-                    None => s.insert(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap()),
-                };
-                for l in s.page.sprites.values().filter(|l| l.pic.is_some() && s.page.held.as_ref() != Some(&l.sprite.key)) {
-                    let to = px(l.sprite.r, scale);
-                    assert_eq!(l.sent.get().map(|a| a.0), Some((to.x, to.y)), "step {step} at {scale}: {}", l.sprite.key);
-                    let (holder, pic) = l.pic.as_ref().unwrap();
-                    let [turns, grows] = [pic.visual.CenterPoint(), holder.CenterPoint()].map(|c| c.map(|c| (c.X, c.Y)).unwrap());
-                    let (middle, foot) = ((to.w / 2.0, to.h / 2.0), (to.w / 2.0, to.h));
-                    assert_eq!((turns, grows), (if l.sprite.draw.turns() { middle } else { foot }, foot), "step {step} at {scale}: {}", l.sprite.key);
-                }
-                if below(6) == 0 {
-                    s.page.turn(&cx, below(2) == 0).unwrap();
-                }
-                // Somebody takes one along, and lets go of it.
-                match (below(3), &s.page.held) {
-                    (0, None) => {
-                        let keys: Vec<_> = s.page.sprites.values().filter(|l| l.pic.is_some()).map(|l| l.sprite.key.clone()).collect();
-                        if !keys.is_empty() {
-                            s.page.carry(Edge::Bottom, &keys[below(keys.len())], below(400) as f32, scale).unwrap();
+                    let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx, scale, lens: &lens, shelf: &shelf };
+                    let (w, h) = views::bar::size(&st, &gfx.shared, ctx, Island::Apps);
+                    let r = rect(x, 1030.0, w, h);
+                    let s = match &mut s {
+                        Some(s) => {
+                            let before: HashMap<_, _> = s.page.sprites.values().map(|l| (l.sprite.key.clone(), l.sent.get())).collect();
+                            s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
+                            sent += s.page.sprites.values().filter(|l| before.get(&l.sprite.key) != Some(&l.sent.get())).count();
+                            s
                         }
+                        None => s.insert(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap()),
+                    };
+                    for l in s.page.sprites.values().filter(|l| l.pic.is_some() && s.page.held.as_ref() != Some(&l.sprite.key)) {
+                        let to = px(l.sprite.r, scale);
+                        assert_eq!(l.sent.get().map(|a| a.0), Some((to.x, to.y)), "step {step} at {scale}: {}", l.sprite.key);
+                        let (holder, pic) = l.pic.as_ref().unwrap();
+                        let [turns, grows] = [pic.visual.CenterPoint(), holder.CenterPoint()].map(|c| c.map(|c| (c.X, c.Y)).unwrap());
+                        let (middle, foot) = ((to.w / 2.0, to.h / 2.0), (to.w / 2.0, to.h));
+                        assert_eq!((turns, grows), (if l.sprite.draw.turns() { middle } else { foot }, foot), "step {step} at {scale}: {}", l.sprite.key);
                     }
-                    (0, Some(_)) => s.page.held = None,
-                    _ => {}
+                    if below(6) == 0 {
+                        s.page.turn(&cx, below(2) == 0).unwrap();
+                    }
+                    // Somebody takes one along, and lets go of it.
+                    match (below(3), &s.page.held) {
+                        (0, None) => {
+                            let keys: Vec<_> = s.page.sprites.values().filter(|l| l.pic.is_some()).map(|l| l.sprite.key.clone()).collect();
+                            if !keys.is_empty() {
+                                s.page.carry(Edge::Bottom, &keys[below(keys.len())], below(400) as f32, scale).unwrap();
+                            }
+                        }
+                        (0, Some(_)) => s.page.held = None,
+                        _ => {}
+                    }
+                    if below(9) == 0 {
+                        s.page.settle(scale).unwrap();
+                    }
                 }
-                if below(9) == 0 {
-                    s.page.settle(scale).unwrap();
-                }
+                // Most of the time nothing is somewhere else.
+                assert!(sent > 0 && sent < 120 * all.len() / 2, "{sent} were sent");
             }
-            // Most of the time nothing is somewhere else.
-            assert!(sent > 0 && sent < 120 * all.len() / 2, "{sent} were sent");
-        }
+        });
     }
 
     /// Lists come and go with every panel, with every word that somebody looks for, and whenever the screens change. However one of them goes,
@@ -2028,94 +2053,97 @@ mod tests {
     /// keep the page from its rest.
     #[test]
     fn a_list_that_has_gone_keeps_nothing() {
-        use crate::state::Page as Topic;
-        let (easel, mut below) = (Easel::new(), lots());
-        let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
-        let (lens, style) = (Lens::new(gfx).unwrap(), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
-        // Room for a few of them only, so that others have to make way.
-        let shelf = Pages::new(ROOM / 3);
-        let panels = [What::Start, What::Start, What::Home, What::Clips, What::Mail, What::Memos, What::Phone, What::Desk]
-            .into_iter()
-            .chain([Topic::Look, Topic::Bar, Topic::Keys, Topic::Quick, Topic::About].map(What::Settings))
-            .collect::<Vec<_>>();
-        let (mut seen, mut s, mut gone, mut fading, mut late) = (Vec::<SpriteVisual>::new(), None::<Surface>, 0, 0, 0);
-        let mut what = What::Start;
-        for step in 0..400 {
-            match below(10) {
-                0..3 => what = panels[below(panels.len())].clone(),
-                3..5 => {
-                    let word = ["", "notes", "pa", "harbour 1", "zzz"][below(5)];
-                    st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(word));
-                    st.results = crate::search::results(&st, word);
+        paint(|easel| {
+            use crate::state::Page as Topic;
+            let mut below = lots();
+            let (gfx, mut st) = (easel.gfx(), crate::render::full(Default::default()));
+            let (lens, style) = (Lens::new(gfx).unwrap(), GlassStyle::new(smooth_compose::glass::Backdrop::Solid, 1.0));
+            // Room for a few of them only, so that others have to make way.
+            let shelf = Pages::new(ROOM / 3);
+            let panels = [What::Start, What::Start, What::Home, What::Clips, What::Mail, What::Memos, What::Phone, What::Desk]
+                .into_iter()
+                .chain([Topic::Look, Topic::Bar, Topic::Keys, Topic::Quick, Topic::About].map(What::Settings))
+                .collect::<Vec<_>>();
+            let (mut seen, mut s, mut gone, mut fading, mut late) = (Vec::<SpriteVisual>::new(), None::<Surface>, 0, 0, 0);
+            let mut what = What::Start;
+            for step in 0..400 {
+                easel.breathe();
+                match below(10) {
+                    0..3 => what = panels[below(panels.len())].clone(),
+                    3..5 => {
+                        let word = ["", "notes", "pa", "harbour 1", "zzz"][below(5)];
+                        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(word));
+                        st.results = crate::search::results(&st, word);
+                    }
+                    5 => st.clips.truncate(below(60)),
+                    6 => st.sort = smooth_core::stash::Sort::ALL[below(4)],
+                    7 => {
+                        if let Some(mut s) = s.take() {
+                            s.old.iter_mut().map(|o| &mut o.1).chain([&mut s.page]).try_for_each(Page::rest).unwrap();
+                            s.end(&shelf);
+                        }
+                    }
+                    _ => {}
                 }
-                5 => st.clips.truncate(below(60)),
-                6 => st.sort = smooth_core::stash::Sort::ALL[below(4)],
-                7 => {
-                    if let Some(mut s) = s.take() {
-                        s.old.iter_mut().map(|o| &mut o.1).chain([&mut s.page]).try_for_each(Page::rest).unwrap();
-                        s.end(&shelf);
+                let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: 1.5, lens: &lens, shelf: &shelf };
+                let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
+                // A panel grows and shrinks with what is on it.
+                let r = rect(200.0, 100.0, w, h - 40.0 * below(3) as f32);
+                let s = match &mut s {
+                    Some(s) => {
+                        if below(12) == 0 {
+                            s.redo(&cx, &style).unwrap();
+                        }
+                        s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
+                        s
+                    }
+                    None => s.insert(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap()),
+                };
+                // Somebody points at something, or gets there with the keyboard, and light spreads where they click.
+                let places = s.page.order();
+                if let Some(p) = places.get(below(2 * places.len().max(1))) {
+                    let r = s.page.place(*p).unwrap();
+                    s.page.hover(&cx, Some(*p)).unwrap();
+                    s.page.press(&cx, *p, Some((r.cx(), r.cy()))).unwrap();
+                    if below(2) == 0 {
+                        s.page.focus(&cx, &what, Some(*p)).unwrap();
                     }
                 }
-                _ => {}
-            }
-            let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: 1.5, lens: &lens, shelf: &shelf };
-            let (w, h) = views::size(&st, &gfx.shared, cx.ctx, &what);
-            // A panel grows and shrinks with what is on it.
-            let r = rect(200.0, 100.0, w, h - 40.0 * below(3) as f32);
-            let s = match &mut s {
-                Some(s) => {
-                    if below(12) == 0 {
-                        s.redo(&cx, &style).unwrap();
-                    }
-                    s.update(&cx, &what, r, topic::ALL, cx.motion.panel()).unwrap();
-                    s
+                let later = below(5) == 0;
+                if later {
+                    s.tick(Instant::now() + Duration::from_secs(9), &shelf);
+                    assert!(s.old.is_empty() && s.page.gone.is_empty(), "step {step}");
                 }
-                None => s.insert(Surface::new(&cx, &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap()),
-            };
-            // Somebody points at something, or gets there with the keyboard, and light spreads where they click.
-            let places = s.page.order();
-            if let Some(p) = places.get(below(2 * places.len().max(1))) {
-                let r = s.page.place(*p).unwrap();
-                s.page.hover(&cx, Some(*p)).unwrap();
-                s.page.press(&cx, *p, Some((r.cx(), r.cy()))).unwrap();
-                if below(2) == 0 {
-                    s.page.focus(&cx, &what, Some(*p)).unwrap();
+                let count = |v: &ContainerVisual| v.Children().unwrap().Count().unwrap();
+                let pages = || s.old.iter().map(|o| &o.1).chain([&s.page]);
+                for b in pages().flat_map(|p| p.gone.iter().filter_map(|g| g._list.as_ref())) {
+                    // The light under the pointer is on it as well.
+                    let (painted, there) = (b.strips.len(), count(&b.scroller) as usize);
+                    assert!(painted > 0 && there > painted, "step {step}: {what:?} was taken to pieces too early");
+                    fading += 1;
+                }
+                // What is on its way out is still where it will be taken from. A light spreads on after the list that it is on has gone.
+                assert!(pages().flat_map(|p| &p.gone).all(|g| g.part.Parent().is_ok()), "step {step}: something has gone before its time");
+                let holds = |p: &Page, v: &ContainerVisual| [&p.root, &p.above].contains(&v) || [&p.body, &p.side].into_iter().flatten().any(|b| b.scroller == *v);
+                late += pages().map(|p| p.gone.iter().filter(|g| !holds(p, &g.host)).count()).sum::<usize>();
+                let there: Vec<_> = pages().flat_map(|p| [&p.body, &p.side]).flatten().flat_map(|b| b.strips.values().map(|l| l.visual.clone())).collect();
+                seen.extend(there.iter().filter(|v| !seen.contains(v)).cloned().collect::<Vec<_>>());
+                if later && below(2) == 0 {
+                    shelf.clear();
+                    seen.retain(|v| {
+                        let here = there.contains(v);
+                        assert!(here || v.Parent().is_err(), "step {step}: a piece of a list is left");
+                        gone += !here as u32;
+                        here
+                    });
                 }
             }
-            let later = below(5) == 0;
-            if later {
-                s.tick(Instant::now() + Duration::from_secs(9), &shelf);
-                assert!(s.old.is_empty() && s.page.gone.is_empty(), "step {step}");
-            }
-            let count = |v: &ContainerVisual| v.Children().unwrap().Count().unwrap();
-            let pages = || s.old.iter().map(|o| &o.1).chain([&s.page]);
-            for b in pages().flat_map(|p| p.gone.iter().filter_map(|g| g._list.as_ref())) {
-                // The light under the pointer is on it as well.
-                let (painted, there) = (b.strips.len(), count(&b.scroller) as usize);
-                assert!(painted > 0 && there > painted, "step {step}: {what:?} was taken to pieces too early");
-                fading += 1;
-            }
-            // What is on its way out is still where it will be taken from. A light spreads on after the list that it is on has gone.
-            assert!(pages().flat_map(|p| &p.gone).all(|g| g.part.Parent().is_ok()), "step {step}: something has gone before its time");
-            let holds = |p: &Page, v: &ContainerVisual| [&p.root, &p.above].contains(&v) || [&p.body, &p.side].into_iter().flatten().any(|b| b.scroller == *v);
-            late += pages().map(|p| p.gone.iter().filter(|g| !holds(p, &g.host)).count()).sum::<usize>();
-            let there: Vec<_> = pages().flat_map(|p| [&p.body, &p.side]).flatten().flat_map(|b| b.strips.values().map(|l| l.visual.clone())).collect();
-            seen.extend(there.iter().filter(|v| !seen.contains(v)).cloned().collect::<Vec<_>>());
-            if later && below(2) == 0 {
-                shelf.clear();
-                seen.retain(|v| {
-                    let here = there.contains(v);
-                    assert!(here || v.Parent().is_err(), "step {step}: a piece of a list is left");
-                    gone += !here as u32;
-                    here
-                });
-            }
-        }
-        // The screens change, and everything begins anew.
-        drop(s);
-        shelf.clear();
-        assert!(seen.iter().all(|v| v.Parent().is_err()));
-        assert!(gone > 200 && fading > 10 && late > 10, "only {gone} have gone, {fading} were seen to fade, and {late} had a light on them");
+            // The screens change, and everything begins anew.
+            drop(s);
+            shelf.clear();
+            assert!(seen.iter().all(|v| v.Parent().is_err()));
+            assert!(gone > 200 && fading > 10 && late > 10, "only {gone} have gone, {fading} were seen to fade, and {late} had a light on them");
+        });
     }
 
     #[test]

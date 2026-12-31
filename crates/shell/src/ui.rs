@@ -1038,30 +1038,22 @@ pub fn tenths(v: f64) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use smooth_compose::stage;
     use smooth_core::edit::{Preedit, TextBox};
-    use windows::System::DispatcherQueueController;
-    use windows::Win32::System::WinRT::*;
 
     /// Draws views out of sight, to see what they record.
-    pub struct Easel {
-        gfx: Rc<smooth_compose::Gfx>,
-        _queue: DispatcherQueueController,
+    pub struct Easel(Rc<smooth_compose::Gfx>);
+    /// A test that paints. All of them do that on the same thread, as the program does.
+    pub fn paint(act: impl FnOnce(&Easel) + Send + 'static) {
+        stage::play(|gfx| act(&Easel(gfx.clone())))
     }
     impl Easel {
-        pub fn new() -> Self {
-            // Every test has a thread of its own. When the last one that draws ends, Windows unloads the compositor, although some of its
-            // own threads are still in it, and a test that takes longer dies with them. Somebody using COM all the time keeps it.
-            static STAYS: std::sync::Once = std::sync::Once::new();
-            STAYS.call_once(|| {
-                let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
-            });
-            // The compositor wants a queue on its thread.
-            let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-            let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-            Self { gfx: smooth_compose::Gfx::new().unwrap(), _queue }
-        }
         pub fn gfx(&self) -> &Rc<smooth_compose::Gfx> {
-            &self.gfx
+            &self.0
+        }
+        /// What the program does between two events.
+        pub fn breathe(&self) {
+            stage::breathe()
         }
         pub fn draw(&self, st: &State, ctx: Ctx, (w, h): (f32, f32), view: impl FnOnce(&mut Ui)) -> Out {
             let mut out = Out::default();
@@ -1072,7 +1064,7 @@ pub mod tests {
                     out = ui.done();
                 })
             };
-            self.gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, paint).unwrap();
+            self.0.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, paint).unwrap();
             out
         }
     }
@@ -1095,95 +1087,99 @@ pub mod tests {
 
     #[test]
     fn the_plus_adds_what_was_typed() {
-        let easel = Easel::new();
-        let mut st = state();
-        // Whether a click on the sign adds, and one on the text beside it.
-        let adds = |st: &State, glyph| {
-            let out = easel.draw(st, screen(1080.0), (300.0, 40.0), |ui| ui.field(rect(0.0, 0.0, 300.0, 40.0), Field::Agenda, "Add", Some(glyph), 13.0));
-            [23.0, 60.0].map(|x| out.spots.iter().rfind(|s| s.r.contains(x, 20.0)).is_some_and(|s| matches!(s.act, Act::Submit(Field::Agenda))))
-        };
-        assert_eq!(adds(&st, g::ADD), [false, false], "nothing to add yet");
-        st.drafts.insert(Field::Agenda, TextBox::new("  "));
-        assert_eq!(adds(&st, g::ADD), [false, false]);
-        st.drafts.insert(Field::Agenda, TextBox::new("lunch 13:00"));
-        assert_eq!(adds(&st, g::ADD), [true, false]);
-        assert_eq!(adds(&st, g::SEARCH), [false, false], "only a plus adds");
-        // An input method is not done with the word.
-        st.drafts.get_mut(&Field::Agenda).unwrap().preedit = Some(Preedit { text: "に".into(), cursor: 1 });
-        assert_eq!(adds(&st, g::ADD), [false, false]);
+        paint(|easel| {
+            let mut st = state();
+            // Whether a click on the sign adds, and one on the text beside it.
+            let adds = |st: &State, glyph| {
+                let out = easel.draw(st, screen(1080.0), (300.0, 40.0), |ui| ui.field(rect(0.0, 0.0, 300.0, 40.0), Field::Agenda, "Add", Some(glyph), 13.0));
+                [23.0, 60.0].map(|x| out.spots.iter().rfind(|s| s.r.contains(x, 20.0)).is_some_and(|s| matches!(s.act, Act::Submit(Field::Agenda))))
+            };
+            assert_eq!(adds(&st, g::ADD), [false, false], "nothing to add yet");
+            st.drafts.insert(Field::Agenda, TextBox::new("  "));
+            assert_eq!(adds(&st, g::ADD), [false, false]);
+            st.drafts.insert(Field::Agenda, TextBox::new("lunch 13:00"));
+            assert_eq!(adds(&st, g::ADD), [true, false]);
+            assert_eq!(adds(&st, g::SEARCH), [false, false], "only a plus adds");
+            // An input method is not done with the word.
+            st.drafts.get_mut(&Field::Agenda).unwrap().preedit = Some(Preedit { text: "に".into(), cursor: 1 });
+            assert_eq!(adds(&st, g::ADD), [false, false]);
+        });
     }
     #[test]
     fn from_right_to_left_all_is_where_it_is_seen() {
-        let easel = Easel::new();
-        let mut st = state();
-        let all = rect(0.0, 0.0, 300.0, 40.0);
-        let view = |ui: &mut Ui| {
-            let mut a = all;
-            ui.spot(a.cut_left(50.0), "first", 8.0, Act::Focus);
-            let song = a.cut_right(100.0);
-            ui.spot(ui.fixed(rect(song.x, 0.0, 10.0, 40.0), song), "begins", 0.0, Act::Focus);
-            ui.out.body = Some((a, 80.0));
-        };
-        let places = |st: &State| {
-            let out = easel.draw(st, screen(1080.0), (300.0, 40.0), view);
-            (out.spots[0].r.x, out.spots[1].r.x, out.body.unwrap().0.x)
-        };
-        assert_eq!(places(&st), (0.0, 200.0, 50.0));
-        st.rtl = true;
-        assert_eq!(places(&st), (250.0, 0.0, 100.0), "a song still begins on the left of its place");
+        paint(|easel| {
+            let mut st = state();
+            let all = rect(0.0, 0.0, 300.0, 40.0);
+            let view = |ui: &mut Ui| {
+                let mut a = all;
+                ui.spot(a.cut_left(50.0), "first", 8.0, Act::Focus);
+                let song = a.cut_right(100.0);
+                ui.spot(ui.fixed(rect(song.x, 0.0, 10.0, 40.0), song), "begins", 0.0, Act::Focus);
+                ui.out.body = Some((a, 80.0));
+            };
+            let places = |st: &State| {
+                let out = easel.draw(st, screen(1080.0), (300.0, 40.0), view);
+                (out.spots[0].r.x, out.spots[1].r.x, out.body.unwrap().0.x)
+            };
+            assert_eq!(places(&st), (0.0, 200.0, 50.0));
+            st.rtl = true;
+            assert_eq!(places(&st), (250.0, 0.0, 100.0), "a song still begins on the left of its place");
+        });
     }
     #[test]
     fn the_caret_goes_the_way_the_text_is_read() {
-        let easel = Easel::new();
-        let mut st = state();
-        st.field = Some(Field::Agenda);
-        let mut caret = |rtl: bool, text: &str, at: usize| {
-            let mut t = TextBox::new(text);
-            t.place(at, false);
-            st.rtl = rtl;
-            st.drafts.insert(Field::Agenda, t);
-            easel.draw(&st, screen(1080.0), (300.0, 40.0), |ui| ui.edit(rect(0.0, 0.0, 300.0, 40.0), Field::Agenda, "", 13.0)).caret.unwrap()
-        };
-        let sh = smooth_compose::Gfx::fonts().unwrap();
-        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} is not {b}");
-        for (text, rtl) in [("lunch 13:00", false), ("غداء 13:00", true)] {
-            let (n, wide) = (text.chars().count(), sh.typed(text, 13.0, 400, rtl));
-            // The first letter is on one side, the end on the other.
-            let ends = if rtl { [wide, 0.0] } else { [0.0, wide] };
-            near(caret(false, text, 0).x, ends[0]);
-            near(caret(false, text, n).x, ends[1]);
-            // In a mirrored layout the text stands at the right edge, but is itself what it was.
-            near(caret(true, text, 0).right(), 300.0 - wide + ends[0]);
-            near(caret(true, text, n).right(), 300.0 - wide + ends[1]);
-        }
-        // A click puts it back where it stood.
-        for (text, rtl) in [("lunch 13:00", false), ("سلام بر همه", true), ("مرحبا", true)] {
-            for i in 0..=text.chars().count() {
-                assert_eq!(sh.char_at(text, 13.0, 400, sh.caret_at(text, 13.0, 400, i, rtl), rtl), i, "{text}");
+        paint(|easel| {
+            let mut st = state();
+            st.field = Some(Field::Agenda);
+            let mut caret = |rtl: bool, text: &str, at: usize| {
+                let mut t = TextBox::new(text);
+                t.place(at, false);
+                st.rtl = rtl;
+                st.drafts.insert(Field::Agenda, t);
+                easel.draw(&st, screen(1080.0), (300.0, 40.0), |ui| ui.edit(rect(0.0, 0.0, 300.0, 40.0), Field::Agenda, "", 13.0)).caret.unwrap()
+            };
+            let sh = smooth_compose::Gfx::fonts().unwrap();
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} is not {b}");
+            for (text, rtl) in [("lunch 13:00", false), ("غداء 13:00", true)] {
+                let (n, wide) = (text.chars().count(), sh.typed(text, 13.0, 400, rtl));
+                // The first letter is on one side, the end on the other.
+                let ends = if rtl { [wide, 0.0] } else { [0.0, wide] };
+                near(caret(false, text, 0).x, ends[0]);
+                near(caret(false, text, n).x, ends[1]);
+                // In a mirrored layout the text stands at the right edge, but is itself what it was.
+                near(caret(true, text, 0).right(), 300.0 - wide + ends[0]);
+                near(caret(true, text, n).right(), 300.0 - wide + ends[1]);
             }
-            assert_eq!(sh.pieces(text, 13.0, 400, (0, 3), rtl).len(), 1);
-        }
-        // A name in Latin letters is marked in a piece of its own.
-        assert!(sh.pieces("هذا Smooth هنا", 13.0, 400, (2, 6), true).len() > 1);
-        assert_eq!(sh.pieces("Smooth", 13.0, 400, (2, 2), false), []);
+            // A click puts it back where it stood.
+            for (text, rtl) in [("lunch 13:00", false), ("سلام بر همه", true), ("مرحبا", true)] {
+                for i in 0..=text.chars().count() {
+                    assert_eq!(sh.char_at(text, 13.0, 400, sh.caret_at(text, 13.0, 400, i, rtl), rtl), i, "{text}");
+                }
+                assert_eq!(sh.pieces(text, 13.0, 400, (0, 3), rtl).len(), 1);
+            }
+            // A name in Latin letters is marked in a piece of its own.
+            assert!(sh.pieces("هذا Smooth هنا", 13.0, 400, (2, 6), true).len() > 1);
+            assert_eq!(sh.pieces("Smooth", 13.0, 400, (2, 2), false), []);
+        });
     }
     #[test]
     fn what_lights_up_is_as_round_as_what_it_lies_on() {
-        let easel = Easel::new();
-        let mut st = state();
-        let mut round = |corners: f32| {
-            st.cfg.look.corners = corners;
-            let out = easel.draw(&st, screen(1080.0), (200.0, 80.0), |ui| {
-                let r = rect(0.0, 0.0, 120.0, 36.0);
-                ui.button(r, None, "OK", Kind::Primary, Act::Close);
-                ui.out.ring = Some((r, 12.0));
-            });
-            (out.spots[0].glow, out.ring.map(|r| r.1), crate::views::radius(&st, &What::Home, (456.0, 700.0)))
-        };
-        assert_eq!(round(100.0), (Some(SOFT), Some(12.0), 28.0));
-        assert_eq!(round(50.0), (Some(SOFT / 2.0), Some(6.0), 14.0));
-        assert_eq!(round(0.0), (Some(0.0), Some(0.0), 0.0));
-        assert_eq!(round(150.0), (Some(18.0), Some(18.0), 42.0));
+        paint(|easel| {
+            let mut st = state();
+            let mut round = |corners: f32| {
+                st.cfg.look.corners = corners;
+                let out = easel.draw(&st, screen(1080.0), (200.0, 80.0), |ui| {
+                    let r = rect(0.0, 0.0, 120.0, 36.0);
+                    ui.button(r, None, "OK", Kind::Primary, Act::Close);
+                    ui.out.ring = Some((r, 12.0));
+                });
+                (out.spots[0].glow, out.ring.map(|r| r.1), crate::views::radius(&st, &What::Home, (456.0, 700.0)))
+            };
+            assert_eq!(round(100.0), (Some(SOFT), Some(12.0), 28.0));
+            assert_eq!(round(50.0), (Some(SOFT / 2.0), Some(6.0), 14.0));
+            assert_eq!(round(0.0), (Some(0.0), Some(0.0), 0.0));
+            assert_eq!(round(150.0), (Some(18.0), Some(18.0), 42.0));
+        });
     }
     #[test]
     fn a_long_word_gets_the_room_of_a_short_one() {

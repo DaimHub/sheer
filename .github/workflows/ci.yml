@@ -18,6 +18,7 @@ env:
 jobs:
   check:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
@@ -30,15 +31,14 @@ jobs:
           key: check-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked --keep-going
-      # The log is only for those who have an account at GitHub. What went wrong is said where everybody can read it.
+      # GitHub itself would wait six hours for a test that never ends.
       - name: cargo test
+        timeout-minutes: 30
         shell: bash
-        run: |
-          cargo test --workspace --locked --no-fail-fast 2>&1 | tee tests.txt && exit
-          bad=$(grep -A3 -E 'panicked at|^error|FAILED$' tests.txt | head -90)
-          bad=${bad//'%'/%25} bad=${bad//$'\r'/}
-          echo "::error title=Tests::${bad//$'\n'/%0A}"
-          exit 1
+        run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee tests.txt
+      - if: ${{ !success() }}
+        shell: bash
+        run: bash .github/why.sh tests.txt
 
   release:
     strategy:

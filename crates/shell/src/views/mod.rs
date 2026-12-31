@@ -508,7 +508,7 @@ pub fn side(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     use crate::render;
-    use crate::ui::{tests::Easel, Role};
+    use crate::ui::{tests::paint, Role};
     use smooth_compose::{scene::Scene, Painter};
     use smooth_core::rect;
     fn state() -> State {
@@ -606,134 +606,137 @@ mod tests {
     /// Otherwise what is on the screen would be out of date until something else happens.
     #[test]
     fn a_view_hears_of_all_that_it_shows() {
-        let easel = Easel::new();
-        let (gfx, picture) = (easel.gfx(), smooth_compose::Bitmap::new(8, 8, vec![200; 256]));
-        let mut deaf = std::collections::BTreeSet::new();
-        for name in pictures() {
-            let mut st = render::full(Default::default());
-            if name.starts_with("search") {
-                st.settings = settings::all(gfx, &st);
-            }
-            let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
-            // The settings name the apps that something was chosen for.
-            let c = &mut st.cfg;
-            for v in [&mut c.bar.hidden_apps, &mut c.bar.always_show, &mut c.search.hidden, &mut c.alerts.muted, &mut c.alerts.no_flash, &mut c.pill.quiet, &mut c.tiles.free] {
-                v.push("app-3".into());
-            }
-            // Nothing goes on by itself in the meantime.
-            if let Some(t) = &mut st.track {
-                t.playing = false;
-            }
-            if let Some(t) = &mut st.timer {
-                t.paused.get_or_insert(std::time::Duration::from_secs(90));
-            }
-            // From a day that is full to one where there is nothing at all.
-            let mut other = state();
-            other.notes_denied = true;
-            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
-            for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
-                let look = |st: &State| {
-                    let (w, size) = (&w, size(st, &gfx.shared, ctx, &w));
-                    (key(st, w, 1), size, gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), |p| drop(render::view(p, st, ctx, w, p.area(), 0.0))))
-                };
-                let was = look(&st);
-                other.icons.borrow_mut().extend(st.wanted.borrow_mut().drain().map(|k| (k, Some(picture.clone()))));
-                let misses = |st: &mut State, other: &mut State, was: &(Key, (f32, f32), Scene), told: u64, trade: Trade| {
-                    trade(st, other);
-                    let (now, hears) = (look(st), topics(st, &w) & told != 0);
-                    trade(st, other);
-                    // One of another size is painted in any case, and so is another page.
-                    !hears && was.1 == now.1 && change(&was.0, &now.0) == Change::InPlace && was.2.apart(&now.2, (now.1 .0.ceil() as i32, now.1 .1.ceil() as i32)) > 0
-                };
-                for (about, told, trade) in trades() {
-                    // Some of them show how much time is left, and that goes on in the meantime. What is missed is missed every time.
-                    if misses(&mut st, &mut other, &was, told, trade)
-                        && (0..3).all(|_| {
-                            let was = look(&st);
-                            misses(&mut st, &mut other, &was, told, trade)
-                        })
-                    {
-                        deaf.insert(format!("{w:?} shows {about}"));
+        paint(|easel| {
+            let (gfx, picture) = (easel.gfx(), smooth_compose::Bitmap::new(8, 8, vec![200; 256]));
+            let mut deaf = std::collections::BTreeSet::new();
+            for name in pictures() {
+                let mut st = render::full(Default::default());
+                if name.starts_with("search") {
+                    st.settings = settings::all(gfx, &st);
+                }
+                let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
+                // The settings name the apps that something was chosen for.
+                let c = &mut st.cfg;
+                for v in [&mut c.bar.hidden_apps, &mut c.bar.always_show, &mut c.search.hidden, &mut c.alerts.muted, &mut c.alerts.no_flash, &mut c.pill.quiet, &mut c.tiles.free] {
+                    v.push("app-3".into());
+                }
+                // Nothing goes on by itself in the meantime.
+                if let Some(t) = &mut st.track {
+                    t.playing = false;
+                }
+                if let Some(t) = &mut st.timer {
+                    t.paused.get_or_insert(std::time::Duration::from_secs(90));
+                }
+                // From a day that is full to one where there is nothing at all.
+                let mut other = state();
+                other.notes_denied = true;
+                let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+                for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
+                    let look = |st: &State| {
+                        let (w, size) = (&w, size(st, &gfx.shared, ctx, &w));
+                        (key(st, w, 1), size, gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), |p| drop(render::view(p, st, ctx, w, p.area(), 0.0))))
+                    };
+                    let was = look(&st);
+                    other.icons.borrow_mut().extend(st.wanted.borrow_mut().drain().map(|k| (k, Some(picture.clone()))));
+                    let misses = |st: &mut State, other: &mut State, was: &(Key, (f32, f32), Scene), told: u64, trade: Trade| {
+                        trade(st, other);
+                        let (now, hears) = (look(st), topics(st, &w) & told != 0);
+                        trade(st, other);
+                        // One of another size is painted in any case, and so is another page.
+                        !hears && was.1 == now.1 && change(&was.0, &now.0) == Change::InPlace && was.2.apart(&now.2, (now.1 .0.ceil() as i32, now.1 .1.ceil() as i32)) > 0
+                    };
+                    for (about, told, trade) in trades() {
+                        // Some of them show how much time is left, and that goes on in the meantime. What is missed is missed every time.
+                        if misses(&mut st, &mut other, &was, told, trade)
+                            && (0..3).all(|_| {
+                                let was = look(&st);
+                                misses(&mut st, &mut other, &was, told, trade)
+                            })
+                        {
+                            deaf.insert(format!("{w:?} shows {about}"));
+                        }
                     }
                 }
             }
-        }
-        assert!(deaf.is_empty(), "and does not hear of it: {deaf:#?}");
+            assert!(deaf.is_empty(), "and does not hear of it: {deaf:#?}");
+        });
     }
     /// Whatever does something when it is clicked lights up under the pointer, and the light is the same one everywhere. What is written in
     /// or dragged shows where the pointer is by itself. Over a large picture light would only dull it.
     #[test]
     fn what_can_be_clicked_lights_up() {
-        let easel = Easel::new();
-        let gfx = easel.gfx();
-        let (mut all, mut dark) = (0, std::collections::BTreeSet::new());
-        for name in pictures() {
-            let mut st = render::full(Default::default());
-            if name.starts_with("search") {
-                st.settings = settings::all(gfx, &st);
-            }
-            let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
-            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
-            for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
-                let only_said = |size: (f32, f32), draw: &mut dyn FnMut(&mut Painter)| drop(gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), draw));
-                for s in render::parts(gfx, &st, ctx, &w, only_said).iter().flat_map(|part| &part.0.spots) {
-                    // The frame of the chosen window comes with the pointer.
-                    let picture = matches!((&w, &s.act), (What::Switcher, Act::Window(_)) | (What::Clips, Act::Peek | Act::Edit(_)));
-                    let itself = matches!(s.role, Role::Slider | Role::Progress | Role::Field);
-                    if s.glow.is_none() && !matches!(s.act, Act::None) && !picture && !itself {
-                        dark.insert(format!("{w:?}: {}", s.label));
+        paint(|easel| {
+            let gfx = easel.gfx();
+            let (mut all, mut dark) = (0, std::collections::BTreeSet::new());
+            for name in pictures() {
+                let mut st = render::full(Default::default());
+                if name.starts_with("search") {
+                    st.settings = settings::all(gfx, &st);
+                }
+                let list = render::pick(&mut st, &name).unwrap_or_else(|| panic!("nothing is called {name}"));
+                let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+                for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain(st.has_top().then_some(What::Top)).collect() } else { list } {
+                    let only_said = |size: (f32, f32), draw: &mut dyn FnMut(&mut Painter)| drop(gfx.scene(size, 1.0, rect(0.0, 0.0, size.0, size.1), draw));
+                    for s in render::parts(gfx, &st, ctx, &w, only_said).iter().flat_map(|part| &part.0.spots) {
+                        // The frame of the chosen window comes with the pointer.
+                        let picture = matches!((&w, &s.act), (What::Switcher, Act::Window(_)) | (What::Clips, Act::Peek | Act::Edit(_)));
+                        let itself = matches!(s.role, Role::Slider | Role::Progress | Role::Field);
+                        if s.glow.is_none() && !matches!(s.act, Act::None) && !picture && !itself {
+                            dark.insert(format!("{w:?}: {}", s.label));
+                        }
+                        all += 1;
                     }
-                    all += 1;
                 }
             }
-        }
-        assert!(all > 5000, "only {all} places");
-        assert!(dark.is_empty(), "nothing shows that these can be clicked: {dark:#?}");
+            assert!(all > 5000, "only {all} places");
+            assert!(dark.is_empty(), "nothing shows that these can be clicked: {dark:#?}");
+        });
     }
     /// White on white is no light. On whatever is painted in a place, in the dark and in the light, one sees that the pointer is there.
     #[test]
     fn the_light_can_be_seen_on_everything() {
-        let easel = Easel::new();
-        let gfx = easel.gfx();
-        let (mut all, mut other, mut lost) = (0, 0, std::collections::BTreeSet::new());
-        for theme in ["dark", "light"] {
-            for name in ["quick", "home", "calendar-day", "clips-written", "search", "wifi", "discord", "memos", "settings-mail", "settings-bar", "welcome0", "bar-isles"] {
-                let mut st = render::full(smooth_core::config::Config::parse(&format!("[look]\ntheme = \"{theme}\"\nglass_colour = \"\"\n")).look);
-                let list = render::pick(&mut st, name).unwrap_or_else(|| panic!("nothing is called {name}"));
-                assert_eq!(st.pal.dark, theme == "dark");
-                let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
-                for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain([What::Top]).collect() } else { list } {
-                    let pal = palette(&st, &w, 1);
-                    let painted = |(w, h): (f32, f32), draw: &mut dyn FnMut(&mut Painter)| {
-                        let (w, h) = (w.ceil() as u32, h.ceil() as u32);
-                        (w as usize, h as usize, gfx.offscreen(w, h, 1.0, draw).unwrap())
-                    };
-                    let shows = |light: Color, on: [f32; 3]| [light.b, light.g, light.r].iter().zip(on).map(|(l, c)| (l - c).abs() * light.a).sum::<f32>();
-                    let glass = [pal.solid.b, pal.solid.g, pal.solid.r];
-                    for (out, (w1, h1, px)) in render::parts(gfx, &st, ctx, &w, painted) {
-                        for s in out.spots.iter().filter(|s| s.glow.is_some()) {
-                            let along = |a: f32, b: f32, end: usize| (a.max(0.0) as usize..(b.max(0.0) as usize).min(end)).step_by(3);
-                            let at = |x: usize, y: usize| {
-                                let c: [f32; 4] = std::array::from_fn(|i| px[(y * w1 + x) * 4 + i] as f32 / 255.0);
-                                shows(s.light, std::array::from_fn(|i| c[i] + glass[i] * (1.0 - c[3])))
-                            };
-                            let seen: Vec<f32> = along(s.r.y, s.r.bottom(), h1).flat_map(|y| along(s.r.x, s.r.right(), w1).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
-                            if seen.is_empty() {
-                                continue;
-                            }
-                            let part = seen.iter().sum::<f32>() / seen.len() as f32 / shows(pal.glow, glass);
-                            all += 1;
-                            other += (s.light != pal.glow) as usize;
-                            if part < 0.3 {
-                                lost.insert(format!("{theme} {w:?}: {}, {part:.2}", s.label));
+        paint(|easel| {
+            let gfx = easel.gfx();
+            let (mut all, mut other, mut lost) = (0, 0, std::collections::BTreeSet::new());
+            for theme in ["dark", "light"] {
+                for name in ["quick", "home", "calendar-day", "clips-written", "search", "wifi", "discord", "memos", "settings-mail", "settings-bar", "welcome0", "bar-isles"] {
+                    let mut st = render::full(smooth_core::config::Config::parse(&format!("[look]\ntheme = \"{theme}\"\nglass_colour = \"\"\n")).look);
+                    let list = render::pick(&mut st, name).unwrap_or_else(|| panic!("nothing is called {name}"));
+                    assert_eq!(st.pal.dark, theme == "dark");
+                    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0, top: st.has_top(), over: 0.0 };
+                    for w in if list.is_empty() { st.islands_on(1).map(What::Island).chain([What::Top]).collect() } else { list } {
+                        let pal = palette(&st, &w, 1);
+                        let painted = |(w, h): (f32, f32), draw: &mut dyn FnMut(&mut Painter)| {
+                            let (w, h) = (w.ceil() as u32, h.ceil() as u32);
+                            (w as usize, h as usize, gfx.offscreen(w, h, 1.0, draw).unwrap())
+                        };
+                        let shows = |light: Color, on: [f32; 3]| [light.b, light.g, light.r].iter().zip(on).map(|(l, c)| (l - c).abs() * light.a).sum::<f32>();
+                        let glass = [pal.solid.b, pal.solid.g, pal.solid.r];
+                        for (out, (w1, h1, px)) in render::parts(gfx, &st, ctx, &w, painted) {
+                            for s in out.spots.iter().filter(|s| s.glow.is_some()) {
+                                let along = |a: f32, b: f32, end: usize| (a.max(0.0) as usize..(b.max(0.0) as usize).min(end)).step_by(3);
+                                let at = |x: usize, y: usize| {
+                                    let c: [f32; 4] = std::array::from_fn(|i| px[(y * w1 + x) * 4 + i] as f32 / 255.0);
+                                    shows(s.light, std::array::from_fn(|i| c[i] + glass[i] * (1.0 - c[3])))
+                                };
+                                let seen: Vec<f32> = along(s.r.y, s.r.bottom(), h1).flat_map(|y| along(s.r.x, s.r.right(), w1).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+                                if seen.is_empty() {
+                                    continue;
+                                }
+                                let part = seen.iter().sum::<f32>() / seen.len() as f32 / shows(pal.glow, glass);
+                                all += 1;
+                                other += (s.light != pal.glow) as usize;
+                                if part < 0.3 {
+                                    lost.insert(format!("{theme} {w:?}: {}, {part:.2}", s.label));
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        assert!(all > 500 && other > 20, "{other} of {all}");
-        assert!(lost.is_empty(), "the light is lost on these: {lost:#?}");
+            assert!(all > 500 && other > 20, "{other} of {all}");
+            assert!(lost.is_empty(), "the light is lost on these: {lost:#?}");
+        });
     }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {

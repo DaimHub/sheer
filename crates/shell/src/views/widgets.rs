@@ -812,7 +812,7 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::Easel;
+    use crate::ui::tests::paint;
     use smooth_core::feeds::{Day, Sky, Weather};
 
     #[test]
@@ -846,19 +846,20 @@ mod tests {
 
     #[test]
     fn the_weather_fits_and_each_day_can_be_chosen() {
-        let easel = Easel::new();
-        let mut st = example();
-        let first = Date::new(2026, 12, 24);
-        let day = |i| Day { date: first.add(i), low: -20.0, high: 30.0, sky: Sky::Rain, rain: 100.0, uv: None, sun: None };
-        let days: Vec<_> = (0..7).map(day).collect();
-        st.weather = Some(Weather { at: (first, 0), temp: 1.0, feels: 1.0, wind: 1.0, humidity: 1.0, sky: Sky::Rain, day: true, air: None, hours: vec![], days, ahead: 0 });
-        for (h, n) in [(1080.0, 7), (540.0, 6), (480.0, 4)] {
-            let ctx = Ctx { apps: 10, monitor: 1, w: 960.0, h, ..Default::default() };
-            let (w, tall) = size(&st, ctx, &What::Weather);
-            let days: Vec<_> = easel.draw(&st, ctx, (w, tall), |ui| draw(ui, &What::Weather)).spots.into_iter().filter(|s| matches!(s.act, Act::Forecast(_))).collect();
-            assert_eq!(days.len(), n, "on {h}");
-            assert!(tall <= h - 90.0 && days.iter().all(|d| d.r.bottom() <= tall - PAD + 1.0));
-        }
+        paint(|easel| {
+            let mut st = example();
+            let first = Date::new(2026, 12, 24);
+            let day = |i| Day { date: first.add(i), low: -20.0, high: 30.0, sky: Sky::Rain, rain: 100.0, uv: None, sun: None };
+            let days: Vec<_> = (0..7).map(day).collect();
+            st.weather = Some(Weather { at: (first, 0), temp: 1.0, feels: 1.0, wind: 1.0, humidity: 1.0, sky: Sky::Rain, day: true, air: None, hours: vec![], days, ahead: 0 });
+            for (h, n) in [(1080.0, 7), (540.0, 6), (480.0, 4)] {
+                let ctx = Ctx { apps: 10, monitor: 1, w: 960.0, h, ..Default::default() };
+                let (w, tall) = size(&st, ctx, &What::Weather);
+                let days: Vec<_> = easel.draw(&st, ctx, (w, tall), |ui| draw(ui, &What::Weather)).spots.into_iter().filter(|s| matches!(s.act, Act::Forecast(_))).collect();
+                assert_eq!(days.len(), n, "on {h}");
+                assert!(tall <= h - 90.0 && days.iter().all(|d| d.r.bottom() <= tall - PAD + 1.0));
+            }
+        });
     }
 
     #[test]
@@ -955,50 +956,48 @@ mod tests {
 
     #[test]
     fn minimized_windows_have_a_picture_too_unless_they_play() {
-        use windows::Win32::System::WinRT::*;
-        // The compositor wants one on its thread.
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-        let gfx = smooth_compose::Gfx::new().unwrap();
-        let ctx = Ctx { w: 1920.0, h: 1080.0, monitor: 1, apps: 1, ..Default::default() };
-        let what = What::Windows("Player".into());
-        let shown = |st: &State| {
-            let (w, h) = size(st, ctx, &what);
-            let mut list = vec![];
-            gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
-                p.inner(rect(0.0, 0.0, w, h), |p| {
-                    let mut ui = Ui::new(p, st, ctx, &what);
-                    draw(&mut ui, &what);
-                    list = ui.out.thumbs.iter().map(|t| t.0).collect();
+        paint(|easel| {
+            let gfx = easel.gfx();
+            let ctx = Ctx { w: 1920.0, h: 1080.0, monitor: 1, apps: 1, ..Default::default() };
+            let what = What::Windows("Player".into());
+            let shown = |st: &State| {
+                let (w, h) = size(st, ctx, &what);
+                let mut list = vec![];
+                gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+                    p.inner(rect(0.0, 0.0, w, h), |p| {
+                        let mut ui = Ui::new(p, st, ctx, &what);
+                        draw(&mut ui, &what);
+                        list = ui.out.thumbs.iter().map(|t| t.0).collect();
+                    })
                 })
-            })
-            .unwrap();
-            list
-        };
-        let mut st = example();
-        let open = shown(&st);
-        st.wins.iter_mut().for_each(|w| w.minimized = true);
-        assert!(!open.is_empty());
-        assert_eq!(shown(&st), open);
-        // The cover of what plays says more than the window did.
-        let app = st.wins[0].aumid.clone();
-        st.players[1].app = app.clone();
-        st.cover = Some((std::sync::Arc::new(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }), smooth_compose::Bitmap::new(1, 1, vec![255; 4]), None));
-        st.track = Some(smooth_platform::media::Track {
-            app,
-            title: "Song".into(),
-            artist: String::new(),
-            cover: None,
-            playing: true,
-            position: 0.0,
-            duration: 0.0,
-            at: std::time::Instant::now(),
-            can_next: true,
-            can_prev: true,
-            can_seek: false,
-            sources: 1,
-            source: None,
+                .unwrap();
+                list
+            };
+            let mut st = example();
+            let open = shown(&st);
+            st.wins.iter_mut().for_each(|w| w.minimized = true);
+            assert!(!open.is_empty());
+            assert_eq!(shown(&st), open);
+            // The cover of what plays says more than the window did.
+            let app = st.wins[0].aumid.clone();
+            st.players[1].app = app.clone();
+            st.cover = Some((std::sync::Arc::new(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }), smooth_compose::Bitmap::new(1, 1, vec![255; 4]), None));
+            st.track = Some(smooth_platform::media::Track {
+                app,
+                title: "Song".into(),
+                artist: String::new(),
+                cover: None,
+                playing: true,
+                position: 0.0,
+                duration: 0.0,
+                at: std::time::Instant::now(),
+                can_next: true,
+                can_prev: true,
+                can_seek: false,
+                sources: 1,
+                source: None,
+            });
+            assert!(shown(&st).is_empty());
         });
-        assert!(shown(&st).is_empty());
     }
 }
